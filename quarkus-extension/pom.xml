@@ -9,6 +9,7 @@
   <artifactId>process-engine-worker-quarkus-parent</artifactId>
   <packaging>pom</packaging>
   <properties>
+    <maven.compiler.release>${java.version}</maven.compiler.release>
     <quarkus.minimum.version>3.37.3</quarkus.minimum.version>
     <quarkus.version>${quarkus.minimum.version}</quarkus.version>
   </properties>
@@ -73,7 +74,7 @@
       </plugin>
       <plugin>
         <groupId>org.apache.maven.plugins</groupId><artifactId>maven-compiler-plugin</artifactId>
-        <configuration><release>17</release><parameters>true</parameters></configuration>
+        <configuration><parameters>true</parameters></configuration>
       </plugin>
     </plugins>
   </build>

@@ -1,11 +1,11 @@
 # Quarkus order fulfillment Example
 
 A simple example application demonstrating process-engine-worker setup within a quarkus application.
-The example uses Camunda 8.8, Java 17 and Quarkus 3.37.3 or later.
+The example uses Camunda 8.8 and requires Java 21 or later and Quarkus 3.37.3 or later.
 
 ## Getting Started
 
-Prerequisites: JDK 17 or 21, Docker with Compose, and enough memory for Camunda and Elasticsearch (allow at least 4 GB for Docker).
+Prerequisites: JDK 21 or later, Docker with Compose, and enough memory for Camunda and Elasticsearch (allow at least 4 GB for Docker).
 
 **Start the docker compose stack from this directory**
 

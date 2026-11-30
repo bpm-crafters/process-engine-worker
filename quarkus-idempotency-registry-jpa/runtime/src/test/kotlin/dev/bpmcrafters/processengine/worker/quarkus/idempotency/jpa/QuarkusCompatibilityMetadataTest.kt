@@ -27,6 +27,11 @@ class QuarkusCompatibilityMetadataTest {
   }
 
   @Test
+  fun yamlDeclaresExactMinimumJavaVersion() {
+    assertThat(yamlScalar("minimum-java-version")).isEqualTo("21")
+  }
+
+  @Test
   fun yamlRecordsTheResolvedQuarkusCoreVersion() {
     val core = Properties().apply {
       val resource = "META-INF/maven/io.quarkus/quarkus-core/pom.properties"
