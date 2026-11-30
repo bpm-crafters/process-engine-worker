@@ -37,6 +37,16 @@ class EngineFixture : TaskSubscriptionApi, ServiceTaskCompletionApi, DeploymentA
   private val events = CopyOnWriteArrayList<String>()
   private val deployments = CopyOnWriteArrayList<Map<String, String>>()
   private val deploymentCount = AtomicInteger()
+  private val startupPhases = CopyOnWriteArrayList<Int>()
+  private val participantPhases = CopyOnWriteArrayList<Int>()
+  @Volatile
+  private var registrationApiMatches = false
+  @Volatile
+  private var topicsBeforeRegistration: List<String>? = null
+  @Volatile
+  private var registeredTopics = emptyList<String>()
+  @Volatile
+  private var deployedAtActivation: List<String>? = null
 
   override fun subscribeForTask(command: SubscribeForTaskCmd): CompletableFuture<TaskSubscription> {
     val subscription = Subscription(command)
@@ -52,6 +62,7 @@ class EngineFixture : TaskSubscriptionApi, ServiceTaskCompletionApi, DeploymentA
   }
 
   fun deliver(topic: String, task: TaskInformation, payload: Map<String, Any?>) {
+    checkNotNull(deployedAtActivation) { "Fixture delivery has not been activated" }
     val subscription = subscriptions[topic] ?: throw IllegalArgumentException("No registered worker for $topic")
     events.add("${task.taskId}:delivery")
     val requested = subscription.command.payloadDescription
@@ -164,6 +175,25 @@ class EngineFixture : TaskSubscriptionApi, ServiceTaskCompletionApi, DeploymentA
     return mapOf("topics" to subscriptions.keys.sorted(), "subscriptions" to descriptions,
       "deploymentCount" to deploymentCount.get(), "deployments" to java.util.List.copyOf(deployments))
   }
+
+  fun recordPhase(phase: Int) { startupPhases.add(phase) }
+
+  fun recordRegistrationApi(api: TaskSubscriptionApi) { registrationApiMatches = api === this }
+
+  fun recordTopicsBeforeRegistration() { topicsBeforeRegistration = subscriptions.keys.sorted() }
+
+  fun recordRegisteredTopics() { registeredTopics = subscriptions.keys.sorted() }
+
+  fun activateDelivery() { deployedAtActivation = deployments.map { it.getValue("name") } }
+
+  fun recordParticipantPhase(phase: Int) { participantPhases.add(phase) }
+
+  fun lifecycleState(): Map<String, Any?> = mapOf(
+    "phases" to startupPhases.toList(), "registrationApiMatches" to registrationApiMatches,
+    "topicsBeforeRegistration" to topicsBeforeRegistration, "registeredTopics" to registeredTopics,
+    "deployedAtActivation" to deployedAtActivation,
+    "participantPhases" to participantPhases.toList()
+  )
 
   private fun count(counts: Map<String, AtomicInteger>, id: String): Int = counts[id]?.get() ?: 0
 

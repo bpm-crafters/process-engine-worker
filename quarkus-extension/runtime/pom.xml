@@ -3,6 +3,7 @@
   <parent><groupId>dev.bpm-crafters.process-engine-worker</groupId><artifactId>process-engine-worker-quarkus-parent</artifactId><version>0.8.6-SNAPSHOT</version><relativePath>../pom.xml</relativePath></parent>
   <artifactId>process-engine-worker-quarkus</artifactId>
   <dependencies>
+    <dependency><groupId>dev.bpm-crafters.process-engine-worker</groupId><artifactId>process-engine-api-lifecycle-quarkus</artifactId><version>${project.version}</version></dependency>
     <dependency><groupId>io.micrometer</groupId><artifactId>micrometer-core</artifactId><optional>true</optional></dependency>
     <dependency><groupId>dev.bpm-crafters.process-engine-worker</groupId><artifactId>process-engine-worker-core</artifactId><version>${project.version}</version></dependency>
     <dependency><groupId>io.quarkus</groupId><artifactId>quarkus-arc</artifactId></dependency>

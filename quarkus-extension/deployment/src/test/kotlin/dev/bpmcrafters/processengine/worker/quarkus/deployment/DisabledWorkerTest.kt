@@ -20,7 +20,7 @@ class DisabledWorkerTest {
     @JvmField
     @RegisterExtension
     val APP = QuarkusExtensionTest()
-      .withApplicationRoot { it.addClasses(UnusedWorker::class.java, Payload::class.java) }
+      .withApplicationRoot { it.addClasses(UnusedWorker::class.java, Payload::class.java, NoWorkersTest.UnusedClients::class.java) }
       // HTTP's RuntimeInfoProvider can be visible through the parent loader without Micrometer.
       // Bootstrap the complete HTTP extension rather than excluding transitive jars.
       .setForcedDependencies(listOf(Dependency.of("io.quarkus", "quarkus-vertx-http", Version.getVersion())))

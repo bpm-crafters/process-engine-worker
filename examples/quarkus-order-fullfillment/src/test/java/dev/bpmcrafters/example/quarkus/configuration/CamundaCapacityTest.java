@@ -2,7 +2,6 @@ package dev.bpmcrafters.example.quarkus.configuration;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import dev.bpmcrafters.processengineapi.adapter.c8.task.delivery.SubscribingRefreshingZeebeJobUserTaskDelivery;
-import dev.bpmcrafters.processengineapi.adapter.c8.task.subscription.C8TaskSubscriptionApiImpl;
 import dev.bpmcrafters.processengineapi.task.SubscribeForTaskCmd;
 import dev.bpmcrafters.processengineapi.task.TaskTerminationHandler;
 import dev.bpmcrafters.processengineapi.task.TaskType;
@@ -80,7 +79,7 @@ class CamundaCapacityTest {
       final var workers = new ArrayList<JobWorkerBuilderImpl>();
       final var client = capturingClient(configuration, workers);
       final var repository = bridge.repository();
-      final var subscriptions = new C8TaskSubscriptionApiImpl(repository, mock(SubscribingRefreshingZeebeJobUserTaskDelivery.class));
+      final var subscriptions = bridge.subscriptions(repository, mock(SubscribingRefreshingZeebeJobUserTaskDelivery.class));
       for (final String topic : List.of("retrievePayment", "fetchGoods", "shipGoods")) {
         subscriptions.subscribeForTask(new SubscribeForTaskCmd(Map.of(), TaskType.EXTERNAL, topic, null,
           (task, payload) -> { }, (TaskTerminationHandler) task -> { })).get();

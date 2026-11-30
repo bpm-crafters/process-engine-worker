@@ -4,12 +4,15 @@ import dev.bpmcrafters.processengine.worker.ProcessEngineWorker
 import dev.bpmcrafters.processengineapi.Empty
 import dev.bpmcrafters.processengineapi.MetaInfo
 import dev.bpmcrafters.processengineapi.MetaInfoAware
+import dev.bpmcrafters.processengineapi.lifecycle.ProcessApplicationLifecycle
+import dev.bpmcrafters.processengineapi.lifecycle.ProcessApplicationPhase
+import dev.bpmcrafters.processengineapi.quarkus.lifecycle.ProcessApplicationStoppedEvent
+import dev.bpmcrafters.processengineapi.quarkus.lifecycle.QuarkusProcessApplicationLifecycleDriver
 import dev.bpmcrafters.processengineapi.task.*
-import io.quarkus.arc.Arc
-import io.quarkus.runtime.ShutdownEvent
 import io.quarkus.test.QuarkusExtensionTest
 import jakarta.annotation.PreDestroy
 import jakarta.enterprise.context.Dependent
+import jakarta.enterprise.event.Observes
 import jakarta.inject.Inject
 import jakarta.inject.Singleton
 import jakarta.transaction.Status
@@ -45,24 +48,26 @@ class ShutdownTerminationTransactionTest {
     val executor = Executors.newFixedThreadPool(2)
     try {
       val delivery = executor.submit {
-        state.command.action.accept(
-          TaskInformation("task", mapOf("processInstanceId" to "process")), emptyMap()
-        )
+        state.onDeliveryStack.set(true)
+        try {
+          state.command.action.accept(
+            TaskInformation("task", mapOf("processInstanceId" to "process")), emptyMap()
+          )
+        } finally {
+          state.onDeliveryStack.remove()
+        }
       }
       state.workerEntered.get(5, TimeUnit.SECONDS)
-      val shutdown = executor.submit {
-        // The fixture and runtime have different Quarkus classloaders.
-        val method = WorkerRuntime::class.java.getDeclaredMethod("shutdown", ShutdownEvent::class.java)
-        method.isAccessible = true
-        method.invoke(Arc.container().instance(WorkerRuntime::class.java).get(), ShutdownEvent())
-      }
+      val shutdown = executor.submit { state.driver.stopLifecycle() }
       // Unsubscribe is invoked only after the delivery gate has closed.
       state.unsubscribeStarted.get(5, TimeUnit.SECONDS)
       assertThat(shutdown.isDone).isFalse()
       assertThat(state.disposed).hasValue(0)
+      assertThat(state.stopped).isNotDone()
       state.releaseWorker.complete(null)
       delivery.get(5, TimeUnit.SECONDS)
       shutdown.get(5, TimeUnit.SECONDS)
+      assertThat(state.stopped).isCompleted()
       assertThat(state.completed).containsExactly("task")
       assertThat(state.committed).containsExactly("business-write")
       assertThat(state.outcome.get(5, TimeUnit.SECONDS)).isEqualTo(Status.STATUS_COMMITTED)
@@ -86,18 +91,29 @@ class ShutdownTerminationTransactionTest {
 
   @Singleton
   class State {
+    @Inject lateinit var driver: QuarkusProcessApplicationLifecycleDriver
+    @Inject lateinit var lifecycle: ProcessApplicationLifecycle
     lateinit var command: SubscribeForTaskCmd
     val workerEntered = CompletableFuture<Void>()
     val releaseWorker = CompletableFuture<Void>()
     val unsubscribeStarted = CompletableFuture<Void>()
     val outcome = CompletableFuture<Int>()
     val allDisposed = CompletableFuture<Void>()
+    val stopped = CompletableFuture<Void>()
     val completed = CopyOnWriteArrayList<String>()
     val committed = CopyOnWriteArrayList<String>()
     val failed = CopyOnWriteArrayList<String>()
     val events = CopyOnWriteArrayList<String>()
     val disposed = AtomicInteger()
     val closed = AtomicInteger()
+    val onDeliveryStack = ThreadLocal<Boolean>()
+
+    fun afterStop(@Observes event: ProcessApplicationStoppedEvent) {
+      assertThat(onDeliveryStack.get() == true).isFalse()
+      assertThat(outcome).isCompleted()
+      assertThat(disposed).hasValue(1)
+      stopped.complete(null)
+    }
   }
 
   class CommitMarker(private val state: State) : Synchronization {
@@ -124,6 +140,9 @@ class ShutdownTerminationTransactionTest {
       transactions.registerInterposedSynchronization(CommitMarker(state))
       state.workerEntered.complete(null)
       state.releaseWorker.get(5, TimeUnit.SECONDS)
+      // Unlike getPhase(), this call needs the monitor held by portable dispatch.
+      state.lifecycle.transitionTo(ProcessApplicationPhase.RUNNING)
+      state.driver.stopLifecycle()
       return mapOf("value" to "business-write")
     }
   }
@@ -138,6 +157,7 @@ class ShutdownTerminationTransactionTest {
     }
 
     override fun unsubscribe(command: UnsubscribeFromTaskCmd): CompletableFuture<Empty> {
+      state.driver.stopLifecycle()
       state.unsubscribeStarted.complete(null)
       return CompletableFuture.completedFuture(Empty)
     }

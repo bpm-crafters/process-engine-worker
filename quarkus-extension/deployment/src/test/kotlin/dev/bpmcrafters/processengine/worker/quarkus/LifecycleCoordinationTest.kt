@@ -4,24 +4,33 @@ import dev.bpmcrafters.processengine.worker.ProcessEngineWorker
 import dev.bpmcrafters.processengineapi.Empty
 import dev.bpmcrafters.processengineapi.MetaInfo
 import dev.bpmcrafters.processengineapi.MetaInfoAware
+import dev.bpmcrafters.processengineapi.lifecycle.ProcessApplicationLifecycleContext
+import dev.bpmcrafters.processengineapi.lifecycle.ProcessApplicationLifecycleParticipant
+import dev.bpmcrafters.processengineapi.lifecycle.ProcessApplicationPhase
+import dev.bpmcrafters.processengineapi.quarkus.lifecycle.ProcessApplicationStoppedEvent
+import dev.bpmcrafters.processengineapi.quarkus.lifecycle.QuarkusProcessApplicationLifecycleDriver
+import dev.bpmcrafters.processengineapi.quarkus.lifecycle.TaskSubscriptionRegistrationEvent
 import dev.bpmcrafters.processengineapi.task.*
-import io.quarkus.arc.Arc
 import io.quarkus.runtime.ShutdownEvent
 import io.quarkus.test.QuarkusExtensionTest
 import jakarta.annotation.PreDestroy
 import jakarta.enterprise.context.Dependent
+import jakarta.enterprise.event.Observes
 import jakarta.inject.Inject
 import jakarta.inject.Singleton
 import jakarta.transaction.Status
 import jakarta.transaction.TransactionManager
 import jakarta.transaction.Transactional
 import org.assertj.core.api.Assertions.assertThat
+import org.assertj.core.api.Assertions.assertThatThrownBy
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.extension.RegisterExtension
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.TimeoutException
 import java.util.concurrent.atomic.AtomicInteger
 
 class LifecycleCoordinationTest {
@@ -43,6 +52,8 @@ class LifecycleCoordinationTest {
 
   @Test
   fun shutdownInsideDeliveryCancelsUncommittedCallbacksAndDisposesOnlyAfterAsyncUnsubscribe() {
+    val executor = Executors.newSingleThreadExecutor()
+    transactions.setTransactionTimeout(15)
     transactions.begin()
     try {
       val ambient = transactions.transaction
@@ -56,10 +67,25 @@ class LifecycleCoordinationTest {
       assertThat(ambient.status).isEqualTo(Status.STATUS_ACTIVE)
       assertThat(state.completed).containsExactly("stop-task")
       assertThat(state.disposed).hasValue(0)
+      state.allUnsubscribed.get(5, TimeUnit.SECONDS)
       assertThat(state.unsubscribes).hasValue(2)
       state.unsubscribeResult.complete(Empty)
       assertThat(state.disposed).hasValue(0)
+      assertThat(state.stopped).isNotDone()
+      // An external caller waits for drain/unsubscribe, but cannot wait for its own ambient transaction.
+      state.driver.stopLifecycle()
+      state.driver.onShutdown(ShutdownEvent())
+      assertThat(state.stopped).isNotDone()
+      val teardownEntered = CompletableFuture<Void>()
+      val teardown = executor.submit {
+        teardownEntered.complete(null)
+        state.driver.onShutdown(ShutdownEvent())
+      }
+      teardownEntered.get(5, TimeUnit.SECONDS)
+      assertThatThrownBy { teardown.get(150, TimeUnit.MILLISECONDS) }.isInstanceOf(TimeoutException::class.java)
       transactions.commit()
+      teardown.get(5, TimeUnit.SECONDS)
+      state.stopped.get(5, TimeUnit.SECONDS)
       state.allDisposed.get(5, TimeUnit.SECONDS)
       assertThat(state.disposed).hasValue(2)
       assertThat(state.closed).hasValue(0)
@@ -69,6 +95,8 @@ class LifecycleCoordinationTest {
     } finally {
       state.unsubscribeResult.complete(Empty)
       if (transactions.transaction != null) transactions.rollback()
+      transactions.setTransactionTimeout(0)
+      executor.shutdownNow()
     }
   }
 
@@ -84,9 +112,23 @@ class LifecycleCoordinationTest {
     val disposed = AtomicInteger()
     val closed = AtomicInteger()
     val unsubscribes = AtomicInteger()
+    val allUnsubscribed = CompletableFuture<Void>()
     val unsubscribeResult = CompletableFuture<Empty>()
     val stopReturned = CompletableFuture<Void>()
+    val stopped = CompletableFuture<Void>()
     val allDisposed = CompletableFuture<Void>()
+    @Inject lateinit var driver: QuarkusProcessApplicationLifecycleDriver
+    lateinit var registrationClient: TaskSubscriptionApi
+
+    fun duringRegistration(@Observes event: TaskSubscriptionRegistrationEvent) {
+      registrationClient = event.getTaskSubscriptionApi()
+    }
+
+    fun afterStop(@Observes event: ProcessApplicationStoppedEvent) {
+      assertThat(disposed).hasValue(1) // the context client is still owned by the bridge
+      stopped.complete(null)
+    }
+
     fun deliver(topic: String, id: String) {
       commands[topic]!!.action.accept(TaskInformation(id, mapOf("processInstanceId" to "process")), emptyMap())
     }
@@ -103,12 +145,8 @@ class LifecycleCoordinationTest {
 
     @Transactional(Transactional.TxType.REQUIRES_NEW)
     @ProcessEngineWorker(topic = "stop", completion = ProcessEngineWorker.Completion.BEFORE_COMMIT)
-    @Throws(ReflectiveOperationException::class)
     fun stop(): Map<String, Any?> {
-      // Fixture and runtime use different Quarkus classloaders, so package access is not shared.
-      val shutdown = WorkerRuntime::class.java.getDeclaredMethod("shutdown", ShutdownEvent::class.java)
-      shutdown.isAccessible = true
-      shutdown.invoke(Arc.container().instance(WorkerRuntime::class.java).get(), ShutdownEvent())
+      state.driver.stopLifecycle()
       state.stopReturned.complete(null)
       return mapOf("value" to "stop")
     }
@@ -124,7 +162,8 @@ class LifecycleCoordinationTest {
     }
 
     override fun unsubscribe(command: UnsubscribeFromTaskCmd): CompletableFuture<Empty> {
-      state.unsubscribes.incrementAndGet()
+      assertThat(state.registrationClient).isSameAs(this)
+      if (state.unsubscribes.incrementAndGet() == 2) state.allUnsubscribed.complete(null)
       return state.unsubscribeResult
     }
 
@@ -145,11 +184,69 @@ class LifecycleCoordinationTest {
     @PreDestroy
     fun dispose() {
       state.events.add("dispose")
+      state.driver.stopLifecycle()
       if (state.disposed.incrementAndGet() == 2) state.allDisposed.complete(null)
     }
 
     override fun close() {
       state.closed.incrementAndGet()
+    }
+  }
+}
+
+class LateTeardownTransactionTest {
+  companion object {
+    @JvmField @RegisterExtension
+    val APP = QuarkusExtensionTest().withApplicationRoot {
+      it.addClasses(
+        LifecycleCoordinationTest.State::class.java, LifecycleCoordinationTest.Engine::class.java,
+        LifecycleCoordinationTest.Workers::class.java, LifecycleCoordinationTest.Handle::class.java,
+        LifecycleCoordinationTest.Metadata::class.java, DeliverWhileEnteringShutdown::class.java
+      )
+    }
+  }
+
+  @Inject lateinit var state: LifecycleCoordinationTest.State
+  @Inject lateinit var transactions: TransactionManager
+
+  @Test
+  fun rechecksTransactionOwnershipAfterPortableTransitionAdmitsALateDelivery() {
+    val executor = Executors.newSingleThreadExecutor()
+    try {
+      val teardown = executor.submit {
+        transactions.setTransactionTimeout(8)
+        transactions.begin()
+        try {
+          state.unsubscribeResult.complete(Empty)
+          state.driver.onShutdown(ShutdownEvent())
+          assertThat(state.events).contains("late delivery returned")
+          assertThat(state.stopped).isNotDone()
+          assertThat(state.disposed).hasValue(0)
+          transactions.commit()
+        } finally {
+          if (transactions.transaction != null) transactions.rollback()
+          transactions.setTransactionTimeout(0)
+        }
+      }
+      teardown.get(5, TimeUnit.SECONDS)
+      state.stopped.get(5, TimeUnit.SECONDS)
+      state.allDisposed.get(5, TimeUnit.SECONDS)
+      assertThat(state.completed).isEmpty()
+      assertThat(state.failed).isEmpty()
+    } finally {
+      executor.shutdownNow()
+    }
+  }
+
+  @Singleton
+  class DeliverWhileEnteringShutdown : ProcessApplicationLifecycleParticipant {
+    @Inject lateinit var state: LifecycleCoordinationTest.State
+
+    override fun getPhase(): Int = ProcessApplicationPhase.RUNNING + 1
+
+    override fun onPhase(context: ProcessApplicationLifecycleContext) {
+      state.deliver("ambient", "late-transaction")
+      state.events.add("late delivery returned")
     }
   }
 }

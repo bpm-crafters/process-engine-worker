@@ -124,6 +124,9 @@ provide exactly one default-qualified CDI bean of each type: `TaskSubscriptionAp
 and `ServiceTaskCompletionApi` (both in `dev.bpmcrafters.processengineapi.task`).
 Active workers cannot start if either bean is missing or ambiguous.
 
+The extension includes the [Quarkus lifecycle bridge](quarkus-lifecycle-bridge.md).
+It discovers worker descriptors at build time and registers workers at runtime in the initial subscription phase.
+
 Now annotate a method with a special annotation `@ProcessEngineWorker` to define a worker inside a `@ApplicationScoped` or `@Singleton` CDI bean:
 
 ```kotlin

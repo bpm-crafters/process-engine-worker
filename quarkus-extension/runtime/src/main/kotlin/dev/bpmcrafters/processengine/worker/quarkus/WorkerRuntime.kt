@@ -2,12 +2,14 @@ package dev.bpmcrafters.processengine.worker.quarkus
 
 import dev.bpmcrafters.processengine.worker.idempotency.IdempotencyRegistry
 import dev.bpmcrafters.processengine.worker.registrar.*
+import dev.bpmcrafters.processengineapi.quarkus.lifecycle.LifecycleActivation
+import dev.bpmcrafters.processengineapi.quarkus.lifecycle.LifecycleShutdownBarrier
+import dev.bpmcrafters.processengineapi.quarkus.lifecycle.LifecycleShutdownParticipant
+import dev.bpmcrafters.processengineapi.quarkus.lifecycle.TaskSubscriptionRegistrationEvent
 import dev.bpmcrafters.processengineapi.task.ServiceTaskCompletionApi
 import dev.bpmcrafters.processengineapi.task.TaskSubscriptionApi
 import io.quarkus.arc.Arc
 import io.quarkus.arc.InstanceHandle
-import io.quarkus.runtime.ShutdownEvent
-import io.quarkus.runtime.StartupEvent
 import jakarta.enterprise.context.Dependent
 import jakarta.enterprise.event.Observes
 import jakarta.enterprise.inject.AmbiguousResolutionException
@@ -15,10 +17,11 @@ import jakarta.inject.Inject
 import jakarta.inject.Singleton
 import jakarta.transaction.TransactionManager
 import java.util.concurrent.CompletableFuture
-import java.util.concurrent.CompletionException
+import java.util.concurrent.Executor
+import java.util.function.Supplier
 
 @Singleton
-class WorkerRuntime {
+class WorkerRuntime : LifecycleActivation, LifecycleShutdownParticipant {
   @Inject
   lateinit var config: WorkerConfig
   @Inject
@@ -26,36 +29,29 @@ class WorkerRuntime {
   private var descriptors = emptyList<WorkerDefinition>()
   private val handles = mutableListOf<InstanceHandle<*>>()
   private var subscriptions: SubscriptionTracker? = null
-  private var deliveries: DeliveryLifecycle? = null
-  private var stopping: StopState? = null
-  private val destroying = ThreadLocal<Boolean>()
-
-  private class StopState(val owned: List<InstanceHandle<*>>, val lifecycle: DeliveryLifecycle?) {
-    val drained = CompletableFuture<Void>()
-    val released = lifecycle?.resourcesReleased() ?: CompletableFuture.completedFuture<Void>(null)
-    val cleanup = CompletableFuture<Void>()
-    @Volatile
-    var initializing: Thread? = Thread.currentThread()
-  }
+  @Volatile private var deliveries: DeliveryLifecycle? = null
+  private val unsubscribeCallback = ThreadLocal<Boolean>()
 
   fun configure(descriptors: List<WorkerDefinition>) {
     this.descriptors = java.util.List.copyOf(descriptors)
   }
 
-  fun start(@Observes event: StartupEvent) {
-    if (!config.enabled() || !config.registerProcessWorkers() || descriptors.isEmpty()) return
+  override fun requiresLifecycle(): Boolean = config.enabled() && config.registerProcessWorkers() && descriptors.isNotEmpty()
+
+  override fun validateRequiredClients() {
+    requiredSupplier(TaskSubscriptionApi::class.java)
+    requiredSupplier(ServiceTaskCompletionApi::class.java)
+  }
+
+  fun registerSubscriptions(@Observes event: TaskSubscriptionRegistrationEvent) {
+    if (!requiresLifecycle()) return
     try {
       val lifecycle = DeliveryLifecycle(Arc.container().executorService)
       deliveries = lifecycle
-      subscriptions = SubscriptionTracker(required(TaskSubscriptionApi::class.java), lifecycle)
+      subscriptions = SubscriptionTracker(event.getTaskSubscriptionApi(), lifecycle, unsubscribeExecutor())
       val registrar = registrar()
       descriptors.forEach { register(registrar, it) }
     } catch (failure: Exception) {
-      try {
-        stop()
-      } catch (cleanupFailure: RuntimeException) {
-        failure.addSuppressed(cleanupFailure)
-      }
       throw IllegalStateException("Failed to start process engine workers", failure)
     }
   }
@@ -94,86 +90,71 @@ class WorkerRuntime {
   }
 
   private fun <T> required(type: Class<T>): T {
-    val handle = try {
-      Arc.container().instance(type)
-    } catch (failure: AmbiguousResolutionException) {
-      throw IllegalStateException("Active process engine workers require exactly one CDI bean of type ${type.name}", failure)
-    }
-    check(handle.isAvailable) { "Active process engine workers require exactly one CDI bean of type ${type.name}" }
+    val handle = requiredSupplier(type).get()
     own(handle)
     return handle.get()
   }
 
-  fun shutdown(@Observes event: ShutdownEvent) = stop()
-
-  private fun stop() {
-    val (state, initialize) = synchronized(this) {
-      val previous = stopping
-      if (previous != null) previous to false else {
-        val created = StopState(handles.toList(), deliveries)
-        handles.clear()
-        stopping = created
-        created to true
-      }
+  private fun <T> requiredSupplier(type: Class<T>): Supplier<InstanceHandle<T>> {
+    val message = "Active process engine workers require exactly one CDI bean of type ${type.name}"
+    val supplier = try {
+      Arc.container().beanInstanceSupplier(type)
+    } catch (failure: AmbiguousResolutionException) {
+      throw IllegalStateException(message, failure)
     }
-    if (initialize) initializeStop(state)
-    // Synchronous unsubscribe and destruction callbacks must not wait for their own stack to finish.
-    if (state.lifecycle?.inDelivery() == true || state.initializing === Thread.currentThread() || destroying.get() == true) return
-    state.drained.join()
-    // Never wait for caller-owned transactions; retain references until their eventual outcome instead.
-    if (state.released.isDone) state.cleanup.join()
+    return checkNotNull(supplier) { message }
   }
 
-  private fun initializeStop(state: StopState) {
-    state.drained.handle { _, failure -> failure }.thenCombine(state.released) { failure, _ ->
-      destroying.set(true)
-      try {
-        destroy(state.owned, failure)
-      } finally {
-        destroying.remove()
+  override fun beginShutdown(): LifecycleShutdownBarrier {
+    val owned = handles.toList()
+    handles.clear()
+    val lifecycle = deliveries
+    val drained = subscriptions?.closeAsync() ?: lifecycle?.closeAsync() ?: CompletableFuture.completedFuture<Void>(null)
+    return LifecycleShutdownBarrier(
+      drained,
+      lifecycle?.resourcesReleased() ?: CompletableFuture.completedFuture<Void>(null)
+    ) { destroy(owned) }
+  }
+
+  override fun isShutdownCallback(): Boolean = deliveries?.inDelivery() == true || unsubscribeCallback.get() == true
+
+  override fun ownsPendingShutdownTransaction(): Boolean =
+    transactions.transaction?.let { deliveries?.retains(it) } == true
+
+  private fun unsubscribeExecutor(): Executor {
+    val applicationClassLoader = Thread.currentThread().contextClassLoader
+    return Executor { action ->
+      val callback = Runnable {
+        unsubscribeCallback.set(true)
+        try {
+          action.run()
+        } finally {
+          unsubscribeCallback.remove()
+        }
       }
-    }.whenComplete { _, failure ->
-      if (failure == null) state.cleanup.complete(null) else {
-        state.cleanup.completeExceptionally(failure)
-        System.getLogger(WorkerRuntime::class.java.name)
-          .log(System.Logger.Level.ERROR, "Failed to release worker resources", failure)
-      }
-    }
-    try {
-      val drained = subscriptions?.closeAsync() ?: state.lifecycle?.closeAsync() ?: CompletableFuture.completedFuture<Void>(null)
-      drained.whenComplete { _, failure ->
-        if (failure == null) state.drained.complete(null) else state.drained.completeExceptionally(failure)
-      }
-    } catch (failure: Throwable) {
-      // Even a synchronous close failure must close admission and settle the published result after real deliveries drain.
-      val drained = state.lifecycle?.closeAsync() ?: CompletableFuture.completedFuture<Void>(null)
-      drained.whenComplete { _, _ -> state.drained.completeExceptionally(failure) }
-    } finally {
-      state.initializing = null
+      // Callers may synchronously stop from the only thread in Arc's executor.
+      Thread(null, callback, "process-engine-worker-unsubscribe", 0, false).apply {
+        isDaemon = true
+        contextClassLoader = applicationClassLoader
+      }.start()
     }
   }
 
   private fun own(handle: InstanceHandle<*>) {
-    synchronized(this) {
-      if (stopping == null) {
-        handles.add(handle)
-        return
-      }
-    }
-    if (handle.bean?.scope == Dependent::class.java) handle.destroy()
-    error("Worker runtime is stopping")
+    if (handle.bean?.scope == Dependent::class.java) handles.add(handle)
   }
 
-  private fun destroy(owned: List<InstanceHandle<*>>, failure: Throwable?) {
-    var problem = failure
-    owned.forEach { handle ->
+  private fun destroy(owned: List<InstanceHandle<*>>) {
+    var problem: Throwable? = null
+    owned.asReversed().forEach { handle ->
       try {
-        if (handle.bean?.scope == Dependent::class.java) handle.destroy()
-      } catch (destructionFailure: RuntimeException) {
+        handle.destroy()
+      } catch (destructionFailure: Throwable) {
         val previous = problem
-        if (previous == null) problem = destructionFailure else previous.addSuppressed(destructionFailure)
+        if (previous == null) problem = destructionFailure
+        else if (previous !== destructionFailure) previous.addSuppressed(destructionFailure)
       }
     }
-    problem?.let { throw CompletionException(it) }
+    problem?.let { throw it }
   }
 }

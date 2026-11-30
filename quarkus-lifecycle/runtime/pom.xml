@@ -1,0 +1,33 @@
+<project xmlns="http://maven.apache.org/POM/4.0.0" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
+  <modelVersion>4.0.0</modelVersion>
+  <parent>
+    <groupId>dev.bpm-crafters.process-engine-worker</groupId>
+    <artifactId>process-engine-api-lifecycle-quarkus-parent</artifactId>
+    <version>0.8.6-SNAPSHOT</version>
+    <relativePath>../pom.xml</relativePath>
+  </parent>
+  <artifactId>process-engine-api-lifecycle-quarkus</artifactId>
+  <dependencies>
+    <dependency>
+      <groupId>dev.bpm-crafters.process-engine-api</groupId>
+      <artifactId>process-engine-api-impl</artifactId>
+      <version>${process-engine-api.version}</version>
+    </dependency>
+    <dependency>
+      <groupId>io.quarkus</groupId>
+      <artifactId>quarkus-arc</artifactId>
+    </dependency>
+  </dependencies>
+  <build><plugins>
+    <plugin>
+      <groupId>io.quarkus</groupId>
+      <artifactId>quarkus-extension-maven-plugin</artifactId>
+      <executions><execution>
+        <goals><goal>extension-descriptor</goal></goals>
+        <configuration>
+          <deployment>dev.bpm-crafters.process-engine-worker:process-engine-api-lifecycle-quarkus-deployment:${project.version}</deployment>
+        </configuration>
+      </execution></executions>
+    </plugin>
+  </plugins></build>
+</project>

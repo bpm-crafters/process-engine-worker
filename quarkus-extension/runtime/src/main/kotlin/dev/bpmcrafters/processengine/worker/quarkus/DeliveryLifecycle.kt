@@ -2,6 +2,7 @@ package dev.bpmcrafters.processengine.worker.quarkus
 
 import io.quarkus.arc.Arc
 import io.quarkus.runtime.BlockingOperationControl
+import jakarta.transaction.Transaction
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.CompletionException
 import java.util.concurrent.Executor
@@ -10,18 +11,27 @@ import java.util.concurrent.atomic.AtomicBoolean
 import java.util.function.Consumer
 
 /** Drains running work, but cancels uncommitted callbacks rather than waiting for caller-owned commits. */
-class DeliveryLifecycle(
+// Shutdown dispatchers must enqueue asynchronously or reject: closeAsync may run under the portable monitor.
+class DeliveryLifecycle internal constructor(
   private val executor: Executor,
-  private val contextual: Consumer<Runnable>
+  private val contextual: Consumer<Runnable>,
+  private val shutdownDispatcher: Executor,
+  private val shutdownFallback: Executor
 ) {
+  constructor(executor: Executor, contextual: Consumer<Runnable>) :
+    this(executor, contextual, shutdownDispatcher(), fallbackDispatcher())
+
   constructor(executor: Executor) : this(executor, Consumer(::requestScoped))
 
   private val pending = HashSet<Ticket>()
+  private val queued = LinkedHashSet<CommittedDispatch>()
   private val drained = CompletableFuture<Void>()
   private val resourcesReleased = CompletableFuture<Void>()
   private val depth = ThreadLocal<Int>()
   private var active = 0
   private var closed = false
+  private var launchingDrain = false
+  private var drainLaunchFailure: Throwable? = null
 
   fun deliver(action: Runnable) {
     check(BlockingOperationControl.isBlockingAllowed()) {
@@ -59,20 +69,65 @@ class DeliveryLifecycle(
     }
   }
 
-  fun defer(): Ticket = synchronized(this) {
+  fun defer(): Ticket = defer(null)
+
+  internal fun defer(owner: Transaction?): Ticket = synchronized(this) {
     Ticket().also {
+      it.owner = owner
       it.cancelled = closed
       pending.add(it)
     }
   }
 
+  internal fun retains(owner: Transaction): Boolean = synchronized(this) {
+    pending.any { it.owner === owner }
+  }
+
   fun closeAsync(): CompletableFuture<Void> {
-    synchronized(this) {
+    val committed = synchronized(this) {
+      if (closed) return drained
       closed = true
       pending.forEach { it.cancelled = true }
+      queued.toList().also { launchingDrain = it.isNotEmpty() }
     }
+    if (committed.isNotEmpty()) drainQueued(committed)
     finishDrain()
     return drained
+  }
+
+  private fun drainQueued(committed: List<CommittedDispatch>) {
+    // The stop caller can occupy the managed executor. This thread must also be
+    // independent of unsubscribe, which can itself wait for a task to complete.
+    val drain = Runnable {
+      committed.forEach { job ->
+        try {
+          job.runIfQueued()
+        } catch (failure: Throwable) {
+          System.getLogger(DeliveryLifecycle::class.java.name)
+            .log(System.Logger.Level.ERROR, "Committed worker callback failed during shutdown", failure)
+        }
+      }
+    }
+    val failure = launchDrain(drain)
+    synchronized(this) {
+      drainLaunchFailure = failure
+      launchingDrain = false
+    }
+  }
+
+  private fun launchDrain(drain: Runnable): Throwable? {
+    try {
+      shutdownDispatcher.execute(drain)
+      return null
+    } catch (failure: Throwable) {
+      try {
+        shutdownFallback.execute(drain)
+      } catch (fallbackFailure: Throwable) {
+        if (fallbackFailure !== failure) failure.addSuppressed(fallbackFailure)
+      }
+      // Managed submissions remain claimable even if neither rescue dispatcher could launch.
+      return failure
+    }
   }
 
   fun inDelivery(): Boolean = currentDepth() != 0
@@ -83,15 +138,19 @@ class DeliveryLifecycle(
   private fun currentDepth(): Int = depth.get() ?: 0
 
   private fun finishDrain() {
-    val release = synchronized(this) {
-      if (!closed || active != 0) return
-      pending.isEmpty()
+    val (release, failure) = synchronized(this) {
+      // Publish any launch error before waking drain waiters, even if active jobs
+      // happened to finish while dispatch was being attempted.
+      if (!closed || active != 0 || launchingDrain) return
+      pending.isEmpty() to drainLaunchFailure
     }
-    drained.complete(null)
+    // If no transaction remains, publish that fact before waking external shutdown callers.
     if (release) resourcesReleased.complete(null)
+    if (failure == null) drained.complete(null) else drained.completeExceptionally(failure)
   }
 
   inner class Ticket {
+    internal var owner: Transaction? = null
     var cancelled = false
 
     fun cancel() {
@@ -108,33 +167,77 @@ class DeliveryLifecycle(
     }
 
     fun dispatch(action: Runnable, asynchronous: Boolean, rejectedAction: Consumer<Throwable>) {
-      val execute = synchronized(this@DeliveryLifecycle) {
-        (pending.remove(this) && !closed && !cancelled).also { if (it) active++ }
+      val inline = !asynchronous && BlockingOperationControl.isBlockingAllowed()
+      val committed = synchronized(this@DeliveryLifecycle) {
+        if (!pending.remove(this) || closed || cancelled) null else {
+          active++
+          // Admission and publication are atomic with respect to closeAsync.
+          CommittedDispatch(action, rejectedAction).also { if (!inline) queued.add(it) }
+        }
       }
-      if (!execute) {
-        finishDrain()
-        return
+      when {
+        committed == null -> finishDrain()
+        inline -> run(action)
+        else -> committed.submit()
       }
-      if (!asynchronous && BlockingOperationControl.isBlockingAllowed()) {
-        run(action)
-        return
+    }
+  }
+
+  private inner class CommittedDispatch(private val action: Runnable, private val rejectedAction: Consumer<Throwable>) {
+    private var submissionFailure: Throwable? = null
+
+    fun runIfQueued(onClaim: () -> Unit = {}) {
+      val rejected = synchronized(this@DeliveryLifecycle) {
+        if (!queued.remove(this)) return
+        submissionFailure
       }
-      schedule(action, rejectedAction)
+      onClaim()
+      if (rejected == null) run(action) else run(Runnable { rejectedAction.accept(rejected) })
     }
 
-    private fun schedule(action: Runnable, rejectedAction: Consumer<Throwable>) {
+    fun submit() {
       val started = AtomicBoolean()
       try {
-        executor.execute { started.set(true); run(action) }
+        executor.execute { runIfQueued { started.set(true) } }
       } catch (rejected: RuntimeException) {
         if (started.get()) throw rejected
-        // Retain the lease/context while reporting rejection, even during managed-executor shutdown.
-        ForkJoinPool.commonPool().execute { run(Runnable { rejectedAction.accept(rejected) }) }
+        synchronized(this@DeliveryLifecycle) {
+          if (this !in queued) return
+          submissionFailure = rejected
+        }
+        // Keep the rejection callback claimable by shutdown as well as the normal fallback.
+        ForkJoinPool.commonPool().execute { runIfQueued() }
       }
     }
   }
 
   companion object {
+    private fun shutdownDispatcher(): Executor {
+      val applicationClassLoader = Thread.currentThread().contextClassLoader
+      return Executor { drain ->
+        Thread(null, drain, "process-engine-worker-committed-drain", 0, false).apply {
+          isDaemon = true
+          contextClassLoader = applicationClassLoader
+        }.start()
+      }
+    }
+
+    private fun fallbackDispatcher(): Executor {
+      val applicationClassLoader = Thread.currentThread().contextClassLoader
+      return Executor { drain ->
+        ForkJoinPool.commonPool().execute {
+          val thread = Thread.currentThread()
+          val previous = thread.contextClassLoader
+          try {
+            thread.contextClassLoader = applicationClassLoader
+            drain.run()
+          } finally {
+            thread.contextClassLoader = previous
+          }
+        }
+      }
+    }
+
     private fun requestScoped(action: Runnable) {
       val context = Arc.container().requestContext()
       val activate = !context.isActive

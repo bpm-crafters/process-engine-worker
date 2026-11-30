@@ -4,12 +4,13 @@ import dev.bpmcrafters.processengine.worker.ProcessEngineWorker
 import dev.bpmcrafters.processengineapi.Empty
 import dev.bpmcrafters.processengineapi.MetaInfo
 import dev.bpmcrafters.processengineapi.MetaInfoAware
+import dev.bpmcrafters.processengineapi.quarkus.lifecycle.ProcessApplicationStoppedEvent
+import dev.bpmcrafters.processengineapi.quarkus.lifecycle.QuarkusProcessApplicationLifecycleDriver
 import dev.bpmcrafters.processengineapi.task.*
-import io.quarkus.arc.Arc
-import io.quarkus.runtime.ShutdownEvent
 import io.quarkus.test.QuarkusExtensionTest
 import jakarta.annotation.PreDestroy
 import jakarta.enterprise.context.Dependent
+import jakarta.enterprise.event.Observes
 import jakarta.inject.Inject
 import jakarta.inject.Singleton
 import org.assertj.core.api.Assertions.assertThat
@@ -47,6 +48,7 @@ class RepeatedShutdownTest {
       state.unsubscribeStarted.get(5, TimeUnit.SECONDS)
       assertThat(state.invocations).hasValue(1)
       assertThat(state.disposed).hasValue(0)
+      assertThat(state.stopped).hasValue(0)
       assertThatThrownBy { state.deliver("rejected") }
         .isInstanceOf(IllegalStateException::class.java)
         .hasMessage("Worker runtime is closed")
@@ -75,6 +77,7 @@ class RepeatedShutdownTest {
       state.allDisposed.get(5, TimeUnit.SECONDS)
       state.shutdownRuntime()
       assertThat(state.disposed).hasValue(2)
+      assertThat(state.stopped).hasValue(1)
       assertThat(state.unsubscribes).hasValue(1)
       assertThat(state.closed).hasValue(0)
       assertThat(state.failed).isEmpty()
@@ -98,6 +101,7 @@ class RepeatedShutdownTest {
 
   @Singleton
   class State {
+    @Inject lateinit var driver: QuarkusProcessApplicationLifecycleDriver
     lateinit var command: SubscribeForTaskCmd
     val workerStopReturned = CompletableFuture<Void>()
     val releaseWorker = CompletableFuture<Void>()
@@ -107,6 +111,7 @@ class RepeatedShutdownTest {
     val invocations = AtomicInteger()
     val unsubscribes = AtomicInteger()
     val disposed = AtomicInteger()
+    val stopped = AtomicInteger()
     val closed = AtomicInteger()
     val completed = CopyOnWriteArrayList<String>()
     val failed = CopyOnWriteArrayList<String>()
@@ -116,10 +121,12 @@ class RepeatedShutdownTest {
     }
 
     fun shutdownRuntime() {
-      // The fixture and runtime have different Quarkus classloaders.
-      val method = WorkerRuntime::class.java.getDeclaredMethod("shutdown", ShutdownEvent::class.java)
-      method.isAccessible = true
-      method.invoke(Arc.container().instance(WorkerRuntime::class.java).get(), ShutdownEvent())
+      driver.stopLifecycle()
+    }
+
+    fun stopped(@Observes event: ProcessApplicationStoppedEvent) {
+      assertThat(disposed).hasValue(1)
+      stopped.incrementAndGet()
     }
   }
 

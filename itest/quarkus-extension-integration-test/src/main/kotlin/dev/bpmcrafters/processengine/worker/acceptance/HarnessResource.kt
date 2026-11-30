@@ -4,6 +4,7 @@ import dev.bpmcrafters.processengine.worker.idempotency.IdempotencyRegistry
 import dev.bpmcrafters.processengine.worker.quarkus.deploymentresource.ProcessDeployment
 import dev.bpmcrafters.processengine.worker.quarkus.WorkerConfig
 import dev.bpmcrafters.processengineapi.CommonRestrictions
+import dev.bpmcrafters.processengineapi.lifecycle.ProcessApplicationLifecycle
 import dev.bpmcrafters.processengineapi.task.TaskInformation
 import io.micrometer.core.instrument.MeterRegistry
 import io.quarkus.narayana.jta.QuarkusTransaction
@@ -24,6 +25,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 @Produces(MediaType.APPLICATION_JSON)
 class HarnessResource {
   @field:Inject lateinit var engine: EngineFixture
+  @field:Inject lateinit var lifecycle: ProcessApplicationLifecycle
   @field:Inject lateinit var registry: IdempotencyRegistry
   @field:Inject lateinit var meters: MeterRegistry
   @field:Inject lateinit var deployment: ProcessDeployment
@@ -40,6 +42,10 @@ class HarnessResource {
   fun overview(): Map<String, Any?> = LinkedHashMap(engine.overview()).apply {
     put("removeOnCompletion", config.removeTaskResultOnCompletion())
   }
+
+  @GET
+  @Path("/lifecycle")
+  fun lifecycleState(): Map<String, Any?> = engine.lifecycleState() + ("phase" to lifecycle.getPhase())
 
   @POST
   @Path("/deliver/{topic}/{id}")

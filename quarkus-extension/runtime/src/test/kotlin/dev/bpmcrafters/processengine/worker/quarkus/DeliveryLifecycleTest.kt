@@ -66,16 +66,29 @@ class DeliveryLifecycleTest {
   }
 
   @Test
-  fun queuedCommittedCallbackRetainsItsLeaseUntilItFinishes() {
-    val queued = mutableListOf<Runnable>()
-    val lifecycle = DeliveryLifecycle(queued::add, Runnable::run)
+  fun queuedCommittedCallbackCanDrainBeforeManagedSubmissionReturnsAndRunsOnlyOnce() {
+    val queued = CompletableFuture<Runnable>()
+    val allowReturn = CompletableFuture<Void>()
+    val lifecycle = DeliveryLifecycle({ action ->
+      queued.complete(action)
+      allowReturn.get(10, TimeUnit.SECONDS)
+    }, Runnable::run)
     val calls = AtomicInteger()
-    lifecycle.defer().dispatch(calls::incrementAndGet, true)
-    val stopped = lifecycle.closeAsync()
-    assertThat(stopped).isNotDone()
-    queued[0].run()
-    assertThat(calls).hasValue(1)
-    assertThat(stopped).isCompleted()
+    val executor = Executors.newSingleThreadExecutor()
+    try {
+      val dispatched = executor.submit { lifecycle.defer().dispatch(calls::incrementAndGet, true) }
+      val managed = queued.get(5, TimeUnit.SECONDS)
+      lifecycle.closeAsync().get(5, TimeUnit.SECONDS)
+      assertThat(dispatched.isDone).isFalse()
+      assertThat(calls).hasValue(1)
+      allowReturn.complete(null)
+      dispatched.get(5, TimeUnit.SECONDS)
+      managed.run()
+      assertThat(calls).hasValue(1)
+    } finally {
+      allowReturn.complete(null)
+      executor.shutdownNow()
+    }
   }
 
   @Test
@@ -86,6 +99,24 @@ class DeliveryLifecycleTest {
     lifecycle.defer().dispatch({ fail("Rejected completion must not execute") }, true, reported::complete)
     assertThat(reported.get(5, TimeUnit.SECONDS)).isSameAs(failure)
     lifecycle.closeAsync().get(5, TimeUnit.SECONDS)
+  }
+
+  @Test
+  fun acceptedShutdownFallbackDrainsQueuedCompletionOnceAndPreservesLaunchFailure() {
+    val managed = ArrayList<Runnable>()
+    val fallback = ArrayList<Runnable>()
+    val rejected = RejectedExecutionException("shutdown worker unavailable")
+    val lifecycle = DeliveryLifecycle(managed::add, Runnable::run, { throw rejected }, fallback::add)
+    val calls = AtomicInteger()
+    lifecycle.defer().dispatch(calls::incrementAndGet, true)
+    val drained = lifecycle.closeAsync()
+    assertThat(drained).isNotDone()
+    assertThat(calls).hasValue(0)
+    fallback.single().run()
+    assertThatThrownBy { drained.get(5, TimeUnit.SECONDS) }.hasCause(rejected)
+    managed.single().run()
+    assertThat(calls).hasValue(1)
+    assertThat(lifecycle.resourcesReleased()).isCompleted()
   }
 
   @Test

@@ -21,6 +21,8 @@ example:
   dev:
     bpm-crafters:
       process-api:
+        lifecycle:
+          enabled: false
         worker:
           enabled: false
           deployment:

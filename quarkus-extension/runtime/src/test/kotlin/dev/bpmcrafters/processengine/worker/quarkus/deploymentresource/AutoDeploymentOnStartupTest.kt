@@ -1,5 +1,6 @@
 package dev.bpmcrafters.processengine.worker.quarkus.deploymentresource
 
+import dev.bpmcrafters.processengineapi.quarkus.lifecycle.ProcessApplicationInfrastructureReadyEvent
 import io.quarkus.runtime.StartupEvent
 import org.assertj.core.api.Assertions.assertThat
 import org.junit.jupiter.api.Test
@@ -14,6 +15,16 @@ class AutoDeploymentOnStartupTest {
     startup.start(StartupEvent(), config(false), custom)
     assertThat(calls).hasValue(0)
     startup.start(StartupEvent(), config(true), custom)
+    assertThat(calls).hasValue(1)
+  }
+
+  @Test
+  fun startupFallbackDoesNotRepeatLifecycleDeployment() {
+    val calls = AtomicInteger()
+    val deployment = ProcessDeployment { calls.incrementAndGet(); null }
+    val startup = AutoDeploymentOnStartup()
+    startup.infrastructureReady(ProcessApplicationInfrastructureReadyEvent(), config(true), deployment)
+    startup.start(StartupEvent(), config(true), deployment)
     assertThat(calls).hasValue(1)
   }
 

@@ -28,6 +28,20 @@ java -jar examples/quarkus-order-fullfillment/target/quarkus-app/quarkus-run.jar
   - Login with demo demo
 - Example App: [http://localhost:8080](http://localhost:8080)
 
+## Startup and offline tests
+
+The example uses the [Quarkus lifecycle bridge](../../docs/quarkus-lifecycle-bridge.md) to start delivery after startup deployment and initial subscription registration. It stops delivery and drains active work before closing the two Camunda clients it owns: one for service tasks and one for notifications.
+
+The [POM](pom.xml) aligns `process-engine-api` and `process-engine-api-impl` to `1.8`. The pinned C8 adapter (`2026.09.1`) was built against 1.7, so the example uses [local compatibility code](src/main/java/dev/bpmcrafters/example/quarkus/configuration/C8SubscriptionCompatibility.java) for registration and restriction validation on 1.8. Native delivery still uses the pinned adapter and SDK, and the compatibility class delegates unsubscription and metadata to the adapter.
+
+To run tests without a Camunda connection, turn off all four startup paths, as in the offline test profile:
+
+```properties
+dev.bpm-crafters.process-api.worker.enabled=false
+dev.bpm-crafters.process-api.worker.deployment.enabled=false
+example.camunda.startup-enabled=false
+dev.bpm-crafters.process-api.lifecycle.enabled=false
+```
 
 ## Example szenarios
 

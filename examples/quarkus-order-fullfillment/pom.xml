@@ -30,6 +30,18 @@
       <artifactId>process-engine-adapter-camunda-platform-c8-core</artifactId>
       <version>${process-engine-adapters-c8.version}</version>
     </dependency>
+    <!-- The example uses both artifacts directly. Align them with the worker lifecycle rather than
+         letting the C8 core adapter's older transitive dependencies win Maven mediation. -->
+    <dependency>
+      <groupId>dev.bpm-crafters.process-engine-api</groupId>
+      <artifactId>process-engine-api</artifactId>
+      <version>${process-engine-api.version}</version>
+    </dependency>
+    <dependency>
+      <groupId>dev.bpm-crafters.process-engine-api</groupId>
+      <artifactId>process-engine-api-impl</artifactId>
+      <version>${process-engine-api.version}</version>
+    </dependency>
     <dependency>
       <groupId>io.camunda</groupId>
       <artifactId>camunda-client-java</artifactId>
@@ -100,6 +112,14 @@
           <execution><id>test-compile</id><phase>none</phase></execution>
           <execution><id>integration-test-compile</id><phase>none</phase></execution>
         </executions>
+      </plugin>
+      <plugin>
+        <groupId>org.apache.maven.plugins</groupId>
+        <artifactId>maven-surefire-plugin</artifactId>
+        <configuration>
+          <!-- Surefire's inherited random order overrides Quarkus's profile-aware JUnit ClassOrderer. -->
+          <runOrder>filesystem</runOrder>
+        </configuration>
       </plugin>
       <plugin>
         <groupId>io.quarkus</groupId>

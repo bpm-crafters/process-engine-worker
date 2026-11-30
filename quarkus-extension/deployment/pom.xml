@@ -11,6 +11,11 @@
   <dependencies>
     <dependency>
       <groupId>dev.bpm-crafters.process-engine-worker</groupId>
+      <artifactId>process-engine-api-lifecycle-quarkus-deployment</artifactId>
+      <version>${project.version}</version>
+    </dependency>
+    <dependency>
+      <groupId>dev.bpm-crafters.process-engine-worker</groupId>
       <artifactId>process-engine-worker-quarkus</artifactId>
       <version>${project.version}</version>
     </dependency>

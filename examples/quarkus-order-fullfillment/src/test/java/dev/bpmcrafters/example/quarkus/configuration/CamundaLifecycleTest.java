@@ -3,30 +3,33 @@ package dev.bpmcrafters.example.quarkus.configuration;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import dev.bpmcrafters.example.quarkus.adapter.in.worker.NotificationIntake;
 import dev.bpmcrafters.example.quarkus.application.port.in.ManageNotifications;
+import dev.bpmcrafters.processengineapi.Empty;
 import dev.bpmcrafters.processengineapi.adapter.c8.task.delivery.SubscribingRefreshingZeebeJobUserTaskDelivery;
 import dev.bpmcrafters.processengineapi.adapter.c8.task.delivery.SubscribingServiceTaskDelivery;
-import dev.bpmcrafters.processengineapi.adapter.c8.task.subscription.C8TaskSubscriptionApiImpl;
-import dev.bpmcrafters.processengineapi.impl.task.InMemSubscriptionRepository;
+import dev.bpmcrafters.processengineapi.lifecycle.ProcessApplicationLifecycleContext;
+import dev.bpmcrafters.processengineapi.lifecycle.ProcessApplicationPhase;
+import dev.bpmcrafters.processengineapi.quarkus.lifecycle.ProcessApplicationRunningEvent;
+import dev.bpmcrafters.processengineapi.quarkus.lifecycle.TaskSubscriptionRegistrationEvent;
 import dev.bpmcrafters.processengineapi.task.*;
 import io.camunda.client.CamundaClient;
-import io.quarkus.runtime.ShutdownEvent;
-import io.quarkus.runtime.StartupEvent;
-import jakarta.annotation.Priority;
 import jakarta.enterprise.inject.Disposes;
 import jakarta.enterprise.inject.Instance;
 import jakarta.inject.Qualifier;
 import org.junit.jupiter.api.Test;
 import java.lang.reflect.Method;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
-import java.util.Map;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import static org.assertj.core.api.Assertions.*;
 import static org.mockito.Mockito.*;
 
 class CamundaLifecycleTest {
+  private static final ProcessApplicationLifecycleContext STOPPED = new ProcessApplicationLifecycleContext(ProcessApplicationPhase.STOPPED);
+
   @SuppressWarnings("unchecked")
   private <T> Instance<T> instance(T value) {
     final Instance<T> instance = mock(Instance.class);
@@ -46,11 +49,13 @@ class CamundaLifecycleTest {
     final var composition = new ApplicationComposition();
     final var notifications = composition.notifications(new dev.bpmcrafters.example.quarkus.adapter.out.memory.InMemoryNotificationStore(),
       task -> { throw new AssertionError("Unused completion resolved"); });
-    final var lifecycle = new CamundaDeliveryLifecycle(false, new NotificationIntake(new ObjectMapper(), notifications), forbidden(), forbidden(), forbidden());
-    lifecycle.register(new StartupEvent());
-    lifecycle.activate(new StartupEvent());
-    lifecycle.stop(new ShutdownEvent());
-    new CamundaBridge().closeAfterDrain(new ShutdownEvent());
+    final var api = mock(TaskSubscriptionApi.class);
+    final var lifecycle = new CamundaDeliveryLifecycle(false, new NotificationIntake(new ObjectMapper(), notifications), forbidden(), forbidden());
+    lifecycle.register(new TaskSubscriptionRegistrationEvent(api));
+    lifecycle.activate(new ProcessApplicationRunningEvent());
+    lifecycle.beginShutdown().getDrained().toCompletableFuture().get(10, TimeUnit.SECONDS);
+    new CamundaBridge().onPhase(STOPPED);
+    verifyNoInteractions(api);
   }
 
   @Test
@@ -60,7 +65,7 @@ class CamundaLifecycleTest {
     bridge.closeOwned();
     bridge.own(client);
     bridge.own(client);
-    bridge.closeAfterDrain(new ShutdownEvent());
+    bridge.onPhase(STOPPED);
     bridge.dispose(client);
     bridge.closeOwned();
     verify(client, times(1)).close();
@@ -74,10 +79,10 @@ class CamundaLifecycleTest {
     bridge.own(service);
     bridge.own(notification);
     verifyNoInteractions(service, notification);
-    bridge.closeAfterDrain(new ShutdownEvent());
+    bridge.onPhase(STOPPED);
     bridge.dispose(service);
     bridge.disposeNotifications(notification);
-    bridge.closeAfterDrain(new ShutdownEvent());
+    bridge.onPhase(STOPPED);
     verify(service, times(1)).close();
     verify(notification, times(1)).close();
   }
@@ -124,7 +129,7 @@ class CamundaLifecycleTest {
     final var bridge = new CamundaBridge();
     bridge.own(service);
     bridge.own(notification);
-    assertThatThrownBy(() -> bridge.closeAfterDrain(new ShutdownEvent())).isSameAs(first).hasSuppressedException(second);
+    assertThatThrownBy(() -> bridge.onPhase(STOPPED)).isSameAs(first).hasSuppressedException(second);
     bridge.dispose(service);
     bridge.disposeNotifications(notification);
     verify(service, times(1)).close();
@@ -179,49 +184,78 @@ class CamundaLifecycleTest {
   }
 
   @Test
-  void deliveryStartsAfterPoolAndThreeWorkersRegisterAndShutdownReleasesPool() throws Exception {
-    final var repository = new InMemSubscriptionRepository();
-    final var users = mock(SubscribingRefreshingZeebeJobUserTaskDelivery.class);
-    final var services = mock(SubscribingServiceTaskDelivery.class);
-    final TaskSubscriptionApi subscriptions = new C8TaskSubscriptionApiImpl(repository, users);
-    final var lifecycle = new CamundaDeliveryLifecycle(true, intake(), instance(subscriptions), instance(services), instance(users));
-    lifecycle.register(new StartupEvent());
-    assertThat(repository.getTaskSubscriptions()).hasSize(1);
-    verifyNoInteractions(services, users);
-    for (final String topic : List.of("retrievePayment", "fetchGoods", "shipGoods")) {
-      subscriptions.subscribeForTask(new SubscribeForTaskCmd(Map.of(), TaskType.EXTERNAL, topic, null,
-        (task, payload) -> { }, (TaskTerminationHandler) task -> { })).get();
-    }
-    doAnswer(call -> { assertThat(repository.getTaskSubscriptions()).hasSize(4); return null; }).when(services).subscribe();
-    lifecycle.activate(new StartupEvent());
-    final var ordered = inOrder(services, users);
-    ordered.verify(services).subscribe();
-    ordered.verify(users).subscribe();
-    lifecycle.stop(new ShutdownEvent());
-    ordered.verify(users).unsubscribeAll();
-    assertThat(repository.getTaskSubscriptions()).hasSize(3);
+  void notificationCleanupWaitsForActiveRefreshBeforeUnsubscribingIntake() {
+    final var refreshReleased = new CompletableFuture<Void>();
+    final var unsubscribed = new CompletableFuture<Empty>();
+    final var calls = new ArrayList<String>();
+    final var drained = CamundaDeliveryLifecycle.drainNotification(() -> {
+      calls.add("request refresh stop");
+      return refreshReleased;
+    }, () -> calls.add("close intake"), () -> {
+      calls.add("unsubscribe registration");
+      return unsubscribed;
+    }, Runnable::run);
+
+    assertThat(calls).containsExactly("request refresh stop");
+    assertThat(drained).isNotDone();
+
+    refreshReleased.complete(null);
+    assertThat(calls).containsExactly("request refresh stop", "close intake", "unsubscribe registration");
+    assertThat(drained).isNotDone();
+
+    unsubscribed.complete(Empty.INSTANCE);
+    assertThat(drained).isCompletedWithValue(null);
   }
 
   @Test
-  void subscriptionIsReleasedEvenWhenUserUnsubscribeFails() throws Exception {
-    final var repository = new InMemSubscriptionRepository();
+  void refreshStopFailureDoesNotSkipIntakeOrRegistrationCleanup() {
+    final var refreshFailure = new IllegalStateException("refresh stop failed");
+    final var intakeFailure = new IllegalStateException("intake close failed");
+    final var unsubscribeFailure = new IllegalStateException("unsubscribe failed");
+
+    final var drained = CamundaDeliveryLifecycle.drainNotification(() -> CompletableFuture.failedFuture(refreshFailure),
+      () -> { throw intakeFailure; }, () -> CompletableFuture.failedFuture(unsubscribeFailure), Runnable::run);
+
+    assertThatThrownBy(drained::join).hasCause(refreshFailure);
+    assertThat(refreshFailure.getSuppressed()).containsExactly(intakeFailure, unsubscribeFailure);
+  }
+
+  @Test
+  void completionExceptionWithoutCauseRemainsThePrimaryCleanupFailure() {
+    final var refreshFailure = new CompletionException("refresh stop failed without cause", null);
+    final var intakeFailure = new IllegalStateException("intake close failed");
+    final var unsubscribeFailure = new IllegalStateException("unsubscribe failed");
+
+    final var drained = CamundaDeliveryLifecycle.drainNotification(() -> CompletableFuture.failedFuture(refreshFailure),
+      () -> { throw intakeFailure; }, () -> CompletableFuture.failedFuture(unsubscribeFailure), Runnable::run);
+
+    assertThatThrownBy(drained::join).hasCause(refreshFailure);
+    assertThat(refreshFailure.getSuppressed()).containsExactly(intakeFailure, unsubscribeFailure);
+  }
+
+  @Test
+  void shutdownAwaitsUnsubscribeOfTheExactRegistrationClientEvenAfterIntakeCloseFails() {
     final var users = mock(SubscribingRefreshingZeebeJobUserTaskDelivery.class);
-    final TaskSubscriptionApi subscriptions = new C8TaskSubscriptionApiImpl(repository, users);
-    final var lifecycle = new CamundaDeliveryLifecycle(true, intake(), instance(subscriptions),
+    final var subscriptions = mock(TaskSubscriptionApi.class);
+    final var handle = new TaskSubscription() { };
+    final var unsubscribe = new CompletableFuture<Empty>();
+    when(subscriptions.subscribeForTask(any())).thenReturn(CompletableFuture.completedFuture(handle));
+    when(subscriptions.unsubscribe(argThat(command -> command.getSubscription() == handle))).thenReturn(unsubscribe);
+    final var closeFailure = new IllegalStateException("intake close failed");
+    final var unsubscribeFailure = new IllegalStateException("subscription cleanup failed");
+    doThrow(closeFailure).when(users).unsubscribeAll();
+    final var lifecycle = new CamundaDeliveryLifecycle(true, intake(),
       instance(mock(SubscribingServiceTaskDelivery.class)), instance(users));
-    lifecycle.register(new StartupEvent());
-    lifecycle.activate(new StartupEvent());
-    doThrow(new IllegalStateException("unsubscribe failed")).when(users).unsubscribeAll();
-    assertThatThrownBy(() -> lifecycle.stop(new ShutdownEvent())).hasMessage("unsubscribe failed");
-    assertThat(repository.getTaskSubscriptions()).isEmpty();
-  }
 
-  @Test
-  void observerPrioritiesBracketExtensionStartupAndShutdown() throws Exception {
-    assertThat(CamundaDeliveryLifecycle.class.getMethod("register", StartupEvent.class).getParameters()[0].getAnnotation(Priority.class).value()).isEqualTo(2400);
-    assertThat(CamundaDeliveryLifecycle.class.getMethod("activate", StartupEvent.class).getParameters()[0].getAnnotation(Priority.class).value()).isEqualTo(3000);
-    assertThat(CamundaDeliveryLifecycle.class.getMethod("stop", ShutdownEvent.class).getParameters()[0].getAnnotation(Priority.class).value()).isEqualTo(2000);
-    assertThat(bridgeMethod("closeAfterDrain").getParameters()[0].getAnnotation(Priority.class).value()).isEqualTo(3000);
+    lifecycle.register(new TaskSubscriptionRegistrationEvent(subscriptions));
+    lifecycle.activate(new ProcessApplicationRunningEvent());
+    final var drained = lifecycle.beginShutdown().getDrained().toCompletableFuture();
+    assertThat(drained).isNotDone();
+    unsubscribe.completeExceptionally(unsubscribeFailure);
+    assertThatThrownBy(() -> drained.get(10, TimeUnit.SECONDS))
+      .hasCause(closeFailure);
+    assertThat(closeFailure).hasSuppressedException(unsubscribeFailure);
+    verify(subscriptions).unsubscribe(argThat(command -> command.getSubscription() == handle));
   }
 
   @Test

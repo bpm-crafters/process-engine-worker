@@ -1,6 +1,7 @@
 package dev.bpmcrafters.processengine.worker.acceptance
 
 import dev.bpmcrafters.processengine.worker.acceptance.AcceptanceHttp.given
+import dev.bpmcrafters.processengineapi.lifecycle.ProcessApplicationPhase
 import io.quarkus.test.common.QuarkusTestResource
 import io.quarkus.test.junit.QuarkusIntegrationTest
 import io.restassured.http.ContentType
@@ -39,6 +40,28 @@ class WorkerAcceptanceIT {
     assertThat(runtime.getLong("pid")).isNotEqualTo(ProcessHandle.current().pid())
     assertThat(runtime.getString("imageCode"))
       .isEqualTo(if (java.lang.Boolean.getBoolean("acceptance.native")) "runtime" else "jvm")
+  }
+
+  @Test
+  fun discoversLifecycleObserversAndParticipantBeforeDeliveringToAnnotatedWorker() {
+    val state = given().get("/harness/lifecycle").then().statusCode(200).extract().jsonPath()
+    assertThat(state.getList<Int>("phases")).containsExactly(
+      ProcessApplicationPhase.INFRASTRUCTURE_READY, ProcessApplicationPhase.SUBSCRIPTION_REGISTRATION,
+      ProcessApplicationPhase.SUBSCRIPTIONS_REGISTERED, ProcessApplicationPhase.RUNNING
+    )
+    assertThat(state.getBoolean("registrationApiMatches")).isTrue()
+    assertThat(state.getList<String>("topicsBeforeRegistration")).isEmpty()
+    assertThat(state.getList<String>("registeredTopics")).contains("required-before", "typed", "generic")
+    assertThat(state.getList<String>("deployedAtActivation"))
+      .contains("example-process.bpmn", "decision-fixture.txt")
+    assertThat(state.getList<Int>("participantPhases")).containsExactly(
+      ProcessApplicationPhase.SUBSCRIPTION_REGISTRATION - 1, ProcessApplicationPhase.SUBSCRIPTION_REGISTRATION + 1,
+      ProcessApplicationPhase.RUNNING
+    )
+    assertThat(state.getInt("phase")).isEqualTo(ProcessApplicationPhase.RUNNING)
+
+    deliver("required-before", "lifecycle-smoke", emptyMap()).then().statusCode(200)
+      .body("invocations", equalTo(1), "attempts", equalTo(1), "result.value", equalTo("business-result"))
   }
 
   @Test

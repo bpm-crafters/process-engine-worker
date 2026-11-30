@@ -52,6 +52,7 @@ class RepeatedShutdownFailureTest {
       state.releaseWorker.complete(null)
       delivery.get(5, TimeUnit.SECONDS)
       assertThat(state.disposed).hasValue(0)
+      assertThat(state.stopped).hasValue(0)
       state.unsubscribeResult.completeExceptionally(failure)
       shutdowns.forEach { shutdown ->
         assertThatThrownBy { shutdown.get(5, TimeUnit.SECONDS) }
@@ -59,8 +60,9 @@ class RepeatedShutdownFailureTest {
           .hasRootCause(failure)
       }
       state.allDisposed.get(5, TimeUnit.SECONDS)
-      assertThatThrownBy { state.shutdownRuntime() }.hasRootCause(failure)
+      assertThatThrownBy { state.shutdownRuntime() }.isSameAs(failure)
       assertThat(state.disposed).hasValue(2)
+      assertThat(state.stopped).hasValue(1)
       assertThat(state.unsubscribes).hasValue(1)
       assertThat(state.closed).hasValue(0)
       assertThat(state.completed).containsExactly("accepted")

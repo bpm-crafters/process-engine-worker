@@ -11,6 +11,8 @@ import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.Executors
+import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.RejectedExecutionException
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 
@@ -207,6 +209,81 @@ class SubscriptionTrackerTest {
     unsubscribeResult.complete(Empty)
     assertThat(stopped).isCompleted()
     assertThat(client.closed).isFalse()
+  }
+
+  @Test
+  fun serializesUnsubscribeCallsIncludingLateHandlesWithoutWaitingForTheirFutures() {
+    val submitted = LinkedBlockingQueue<Runnable>()
+    val owned = SubscriptionTracker(client, DeliveryLifecycle(Runnable::run)) { submitted.add(it) }
+    val first = owned.subscribeForTask(command()).join()
+    val second = owned.subscribeForTask(command()).join()
+    val late = object : TaskSubscription {}
+    val acquisition = CompletableFuture<TaskSubscription>()
+    client.next = acquisition
+    val observed = owned.subscribeForTask(command())
+    val firstEntered = CompletableFuture<Void>()
+    val releaseFirst = CompletableFuture<Void>()
+    val result = CompletableFuture<Empty>()
+    client.unsubscribeResult = result
+    client.onUnsubscribe = {
+      if (firstEntered.complete(null)) releaseFirst.get(5, TimeUnit.SECONDS)
+    }
+    val executor = Executors.newSingleThreadExecutor()
+    try {
+      val stopped = owned.closeAsync()
+      val start = checkNotNull(submitted.poll(5, TimeUnit.SECONDS))
+      val dispatch = executor.submit(start)
+      firstEntered.get(5, TimeUnit.SECONDS)
+      acquisition.complete(late)
+      // No other job can invoke the same client while the first synchronous call is on its stack.
+      assertThat(submitted).isEmpty()
+      releaseFirst.complete(null)
+      dispatch.get(5, TimeUnit.SECONDS)
+      assertThat(client.removed).containsExactly(first, second, late)
+      assertThat(stopped).isNotDone()
+      result.complete(Empty)
+      stopped.get(5, TimeUnit.SECONDS)
+      assertThatThrownBy { observed.join() }.hasRootCauseMessage("Worker runtime closed during subscription")
+    } finally {
+      releaseFirst.complete(null)
+      result.complete(Empty)
+      executor.shutdownNow()
+    }
+  }
+
+  @Test
+  fun rejectedShutdownDispatchersStillUnsubscribeAndDoNotReleaseAnAdmittedCommittedLeaseEarly() {
+    val managed = LinkedBlockingQueue<Runnable>()
+    val rejected = RejectedExecutionException("shutdown worker unavailable")
+    val fallbackRejected = RejectedExecutionException("fallback worker unavailable")
+    val lifecycle = DeliveryLifecycle(
+      { managed.add(it) }, Runnable::run, { throw rejected }, { throw fallbackRejected }
+    )
+    val owned = SubscriptionTracker(client, lifecycle)
+    val subscription = owned.subscribeForTask(command()).join()
+    val entered = CompletableFuture<Void>()
+    val release = CompletableFuture<Void>()
+    lifecycle.defer().dispatch({ entered.complete(null); release.get(5, TimeUnit.SECONDS) }, true)
+    val executor = Executors.newSingleThreadExecutor()
+    try {
+      val drained = owned.closeAsync()
+      assertThat(client.removed).containsExactly(subscription)
+      val readyForStoppedAndDisposal = drained.handle { _, failure -> failure }
+        .thenCombine(lifecycle.resourcesReleased()) { failure, _ -> failure }
+      assertThat(readyForStoppedAndDisposal).isNotDone()
+      val running = executor.submit(checkNotNull(managed.poll(5, TimeUnit.SECONDS)))
+      entered.get(5, TimeUnit.SECONDS)
+      assertThat(drained).isNotDone()
+      assertThat(lifecycle.resourcesReleased()).isNotDone()
+      assertThat(readyForStoppedAndDisposal).isNotDone()
+      release.complete(null)
+      running.get(5, TimeUnit.SECONDS)
+      assertThat(readyForStoppedAndDisposal.get(5, TimeUnit.SECONDS)).isSameAs(rejected)
+      assertThat(rejected.suppressed).containsExactly(fallbackRejected)
+    } finally {
+      release.complete(null)
+      executor.shutdownNow()
+    }
   }
 
   @Test

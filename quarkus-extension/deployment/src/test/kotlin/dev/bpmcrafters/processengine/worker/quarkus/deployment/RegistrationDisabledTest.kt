@@ -8,7 +8,9 @@ class RegistrationDisabledTest {
   companion object {
     @JvmField
     @RegisterExtension
-    val APP = QuarkusExtensionTest().withApplicationRoot { it.addClass(DisabledWorkerTest.UnusedWorker::class.java) }
+    val APP = QuarkusExtensionTest().withApplicationRoot {
+      it.addClasses(DisabledWorkerTest.UnusedWorker::class.java, NoWorkersTest.UnusedClients::class.java)
+    }
       .overrideRuntimeConfigKey("dev.bpm-crafters.process-api.worker.register-process-workers", "false")
   }
 

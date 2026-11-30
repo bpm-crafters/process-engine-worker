@@ -144,7 +144,9 @@ class GreetingWorker {
 }
 ```
 
-For more details checkout the documentation in [docs](docs) and the [quarkus example](examples/quarkus-order-fullfillment/README.md).
+For more details, see [Quarkus worker registration](docs/process-engine-worker.md#quarkus-registration),
+the [Quarkus lifecycle bridge](docs/quarkus-lifecycle-bridge.md), and the
+[Quarkus example](examples/quarkus-order-fullfillment/README.md).
 
 ## Customizations
 
@@ -188,8 +190,11 @@ class MyConfig {
 
 ```
 
-If you want to switch the entire library off (for example you are in the context of an integration test, and parts of your Process Engine API are deactivated),
-you can do it by setting the property `dev.bpm-crafters.process-api.worker.enabled` to `false`.
+To disable the worker runtime, for example in an integration test, set
+`dev.bpm-crafters.process-api.worker.enabled=false`.
+In Quarkus, this does not disable [startup resource deployment](docs/process-deployment.md#quarkus)
+or a [lifecycle bridge](docs/quarkus-lifecycle-bridge.md#add-and-configure-the-bridge)
+that you explicitly enabled. Configure those separately.
 
 ## Examples
 

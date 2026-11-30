@@ -1,0 +1,9 @@
+name: Process Engine API Lifecycle
+description: CDI bridge for the portable process application lifecycle
+metadata:
+  keywords:
+    - process-engine
+    - lifecycle
+  categories:
+    - business-automation
+  status: experimental

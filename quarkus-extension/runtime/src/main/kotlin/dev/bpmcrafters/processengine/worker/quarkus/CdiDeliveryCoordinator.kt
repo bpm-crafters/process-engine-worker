@@ -253,11 +253,12 @@ class CdiDeliveryCoordinator(
     }
 
     fun prepareBorrowedTransaction() {
-      if (owned || cdiOwned || transactions.transaction == null) return
-      val ticket = lifecycle.defer()
+      if (owned || cdiOwned) return
+      val transaction = transactions.transaction ?: return
+      val ticket = lifecycle.defer(transaction)
       deferred = ticket
       try {
-        transactions.transaction.registerSynchronization(object : Synchronization {
+        transaction.registerSynchronization(object : Synchronization {
           override fun beforeCompletion() = Unit // The caller remains the transaction owner.
           override fun afterCompletion(status: Int) = completeBorrowed(status)
         })
