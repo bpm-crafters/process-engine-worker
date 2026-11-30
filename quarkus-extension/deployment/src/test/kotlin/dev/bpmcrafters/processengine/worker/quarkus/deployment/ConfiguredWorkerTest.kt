@@ -11,6 +11,7 @@ import jakarta.transaction.Transactional
 import org.assertj.core.api.Assertions.assertThat
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.extension.RegisterExtension
+import java.net.ConnectException
 
 class ConfiguredWorkerTest {
   companion object {
@@ -43,10 +44,25 @@ class ConfiguredWorkerTest {
     assertThat(registry.getTaskResult(task)).containsEntry("configured", true)
   }
 
+  @Test
+  fun defaultsToNoExceptionBackoffWhenPropertyIsAbsent() {
+    val task = TaskInformation("no-backoff-property", mapOf("processInstanceId" to "process", TaskInformation.RETRIES to "3"))
+    engine.deliver("no-backoff", task, emptyMap())
+    val failure = engine.failures.getValue(task.taskId)
+    assertThat(failure.retryCount).isEqualTo(2)
+    assertThat(failure.retryBackoff).isNull()
+  }
+
   @Singleton
   class Worker {
     @Transactional
     @ProcessEngineWorker(topic = "configured")
     fun work(): Map<String, Any?> = mapOf("configured" to true)
+
+    @ProcessEngineWorker(topic = "no-backoff")
+    @Throws(ConnectException::class)
+    fun failWithoutBackoff() {
+      throw ConnectException("Connection refused")
+    }
   }
 }

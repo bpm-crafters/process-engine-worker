@@ -102,6 +102,13 @@ class WorkerAcceptanceIT {
     given().get("/harness/metrics/retry").then().body("failed", equalTo(1.0F))
   }
 
+  @Test
+  fun backsOffForConfiguredApplicationException() {
+    deliver("configured-backoff", "configured-backoff", emptyMap()).then().statusCode(200)
+      .body("failure.reason", equalTo("Service temporarily unavailable"),
+        "failure.retryCount", equalTo(1), "failure.backoff", equalTo("PT10S"))
+  }
+
   @ParameterizedTest
   @ValueSource(strings = ["required-before", "new-before"])
   fun failedBeforeCommitCompletionRollsBackBusinessAndCache(topic: String) {

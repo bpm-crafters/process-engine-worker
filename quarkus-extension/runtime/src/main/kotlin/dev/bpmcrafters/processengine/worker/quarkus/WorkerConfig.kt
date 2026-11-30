@@ -4,6 +4,7 @@ import io.quarkus.runtime.annotations.ConfigPhase
 import io.quarkus.runtime.annotations.ConfigRoot
 import io.smallrye.config.ConfigMapping
 import io.smallrye.config.WithDefault
+import java.time.Duration
 import java.util.*
 
 @ConfigMapping(prefix = "dev.bpm-crafters.process-api.worker")
@@ -27,4 +28,7 @@ interface WorkerConfig {
 
   /** Default tenant restriction, unless a worker annotation specifies a tenant. */
   fun tenantId(): Optional<String>
+
+  /** Retry delays by fully qualified exception class name. A matching exception does not decrement the retry count. */
+  fun backoffExceptions(): Map<String, Duration>
 }

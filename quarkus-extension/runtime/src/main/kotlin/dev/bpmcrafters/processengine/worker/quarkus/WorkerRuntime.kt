@@ -61,7 +61,12 @@ class WorkerRuntime {
   }
 
   private fun registrar() = ProcessEngineWorkerRegistrar(
-    WorkerRuntimeOptions(config.completeTasksBeforeCommit(), config.removeTaskResultOnCompletion(), config.tenantId().orElse(null)),
+    WorkerRuntimeOptions(
+      completeTasksBeforeCommit = config.completeTasksBeforeCommit(),
+      removeTaskResultOnCompletion = config.removeTaskResultOnCompletion(),
+      tenantId = config.tenantId().orElse(null),
+      backoffExceptions = resolveExceptionBackoffs(config.backoffExceptions(), Thread.currentThread().contextClassLoader)
+    ),
     checkNotNull(subscriptions), required(ServiceTaskCompletionApi::class.java), required(VariableConverter::class.java),
     required(ParameterResolver::class.java), required(ResultResolver::class.java), JtaWorkerTransactionExecutor(transactions),
     required(ProcessEngineWorkerMetrics::class.java), required(IdempotencyRegistry::class.java)

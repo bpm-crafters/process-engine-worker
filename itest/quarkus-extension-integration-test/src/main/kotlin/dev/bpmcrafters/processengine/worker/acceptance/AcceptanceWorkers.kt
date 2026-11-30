@@ -96,6 +96,11 @@ class AcceptanceWorkers {
     throw FailJobException("Expected retry", null, 4, Duration.ofSeconds(30))
   }
 
+  @ProcessEngineWorker(topic = "configured-backoff")
+  fun configuredBackoff() {
+    throw TransientServiceException("Service temporarily unavailable")
+  }
+
   private fun business(task: TaskInformation, value: String = "business-result"): Map<String, Any?> {
     val id = task.taskId
     engine.invoked(id)
@@ -114,3 +119,5 @@ class AcceptanceWorkers {
       type.cast((value as String).uppercase(Locale.ROOT))
   }
 }
+
+class TransientServiceException(message: String) : RuntimeException(message)

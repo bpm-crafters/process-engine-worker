@@ -22,6 +22,7 @@ class ConfigDocumentationMetadataTest {
       "$worker.completeTasksBeforeCommit" to "Complete tasks before committing owned worker transactions by default.",
       "$worker.removeTaskResultOnCompletion" to "Remove cached task results after successful automatic completion.",
       "$worker.tenantId" to "Default tenant restriction, unless a worker annotation specifies a tenant.",
+      "$worker.backoffExceptions" to "Retry delays by fully qualified exception class name. A matching exception does not decrement the retry count.",
       "$deployment.BpmnResourcePatternConfig.pattern" to "Classpath Ant pattern for BPMN resources. Only classpath: and classpath*: are supported.",
       "$deployment.DmnResourcePatternConfig.pattern" to "Classpath Ant pattern for DMN resources. Only classpath: and classpath*: are supported.",
       "$deployment.DeploymentConfig.enabled" to "Deploy at startup independently of worker registration. Missing DeploymentApi skips deployment.",

@@ -181,9 +181,28 @@ a transaction rollback, if the external task can't be completed (e.g. due to a n
 
 ## Custom Retries and Backoffs
 
-In your code you can throw a `dev.bpmcrafters.processengine.worker.FailJobException` to manually manage retries and backoffs
-or you can configure `dev.bpm-crafters.process-api.worker.backoff-exceptions` to automatically back off for a specific duration
-and not decrement the retry counter.
+Throw `dev.bpmcrafters.processengine.worker.FailJobException` to set the retry count and delay explicitly.
+These values take precedence even if its cause matches a configured exception.
+
+Configure `dev.bpm-crafters.process-api.worker.backoff-exceptions` to delay retries for specific exception classes.
+
+In Quarkus `application.properties`, quote the fully qualified class name so the dots stay part of the map key:
+
+```properties
+dev.bpm-crafters.process-api.worker.backoff-exceptions."java.net.ConnectException"=PT10S
+```
+
+For `application.yml`, use the bracketed map key. To use YAML configuration in Quarkus, add the optional
+`io.quarkus:quarkus-config-yaml` extension:
+
+```yaml
+dev:
+  bpm-crafters:
+    process-api:
+      worker:
+        backoff-exceptions:
+          "[java.net.ConnectException]": PT10S
+```
 
 ## Configuration
 
@@ -197,8 +216,8 @@ dev:
         registerProcessWorkers: true # Enable or disable automatic worker registration
         completeTasksBeforeCommit: false # Determines whether tasks are completed before transaction commit
         tenantId: my-tenant # Specify the tenant ID for all workers, can be overridden by the value in the `@ProcessEngineWorker` annotation
-        backoff-exceptions:
-          "[java.net.ConnectException]": PT10S # Enables retries for specific exceptions. This can be used to prevent incidents, e.g. when a service is not reachable.
+        backoff-exceptions: # # Enables retries for specific exceptions. This can be used to prevent incidents, e.g. when a service is not reachable.
+          "[java.net.ConnectException]": PT10S
 ```
 
 Use for quarkus kebab-case configurations like, `tenant-id`, `complete-tasks-before-commit`, `register-process-workers`, ...
