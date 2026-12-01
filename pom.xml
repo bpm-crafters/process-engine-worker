@@ -5,31 +5,35 @@
   <parent>
     <groupId>dev.bpm-crafters.maven.parent</groupId>
     <artifactId>maven-parent</artifactId>
-    <version>2026.06.1</version>
+    <version>2026.11.2</version>
     <relativePath/>
   </parent>
 
   <groupId>dev.bpm-crafters.process-engine-worker</groupId>
   <artifactId>process-engine-worker-root</artifactId>
-  <version>0.8.5</version>
+  <version>0.9.0</version>
   <name>${project.artifactId}</name>
   <description>Process Engine Worker</description>
   <url>https://github.com/bpm-crafters/process-engine-worker/</url>
   <packaging>pom</packaging>
 
   <properties>
+    <maven.compiler.release>${java.version}</maven.compiler.release>
     <spring-boot.version>3.5.16</spring-boot.version>
-    <process-engine-api.version>1.7</process-engine-api.version>
-    <process-engine-adapters-c7.version>2026.06.2</process-engine-adapters-c7.version>
-    <process-engine-adapters-c8.version>2026.06.2</process-engine-adapters-c8.version>
+    <jackson3.version>3.3.0</jackson3.version>
+    <process-engine-api.version>1.8</process-engine-api.version>
+    <process-engine-api-lifecycle-spring-boot.version>2026.11.3</process-engine-api-lifecycle-spring-boot.version>
+    <process-engine-adapters-c7.version>2026.11.3</process-engine-adapters-c7.version>
+    <process-engine-adapters-c8.version>2026.11.1</process-engine-adapters-c8.version>
     <!-- TEST -->
-    <mockito.version>6.3.0</mockito.version>
+    <mockito.version>6.4.0</mockito.version>
     <assertj.version>3.27.7</assertj.version>
     <camunda-bpm-spring-boot-starter-external-task-client.version>7.24.0</camunda-bpm-spring-boot-starter-external-task-client.version>
-    <c7.version>2026.04.2</c7.version>
+    <c7.version>2026.11.1</c7.version>
   </properties>
 
   <modules>
+    <module>core</module>
     <module>spring-boot-idempotency-registry-jpa</module>
     <module>spring-boot-starter</module>
   </modules>
@@ -121,6 +125,21 @@
     <defaultGoal>clean jacoco:prepare-agent package</defaultGoal>
     <plugins>
       <plugin>
+        <groupId>org.codehaus.mojo</groupId>
+        <artifactId>build-helper-maven-plugin</artifactId>
+        <version>3.8.0</version>
+        <executions>
+          <execution>
+            <id>java-test-sources</id>
+            <phase>generate-test-sources</phase>
+            <goals><goal>add-test-source</goal></goals>
+            <configuration>
+              <sources><source>src/test/java</source></sources>
+            </configuration>
+          </execution>
+        </executions>
+      </plugin>
+      <plugin>
         <groupId>org.jacoco</groupId>
         <artifactId>jacoco-maven-plugin</artifactId>
       </plugin>
@@ -133,7 +152,7 @@
             <arg>-java-parameters</arg>
             <arg>-Xannotation-default-target=param-property</arg>
           </args>
-          <jvmTarget>17</jvmTarget>
+          <jvmTarget>${java.version}</jvmTarget>
           <compilerPlugins>
             <plugin>spring</plugin>
             <plugin>no-arg</plugin>

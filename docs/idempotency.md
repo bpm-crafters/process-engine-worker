@@ -14,11 +14,12 @@ When a worker is triggered, the process engine worker:
 
 ## Implementations
 
-There are three available implementations of the `IdempotencyRegistry`:
+The registry contract lives in `process-engine-worker-core`. Available implementations include:
 
 | Implementation                | Description                                       | Recommended Use                                   |
 |-------------------------------|---------------------------------------------------|---------------------------------------------------|
 | `NoOpIdempotencyRegistry`     | Does nothing. No results are stored or retrieved. | Default, use if idempotency is handled elsewhere. |
+| `LocalInMemoryIdempotencyRegistry` | Core-only immediate local storage, without transaction synchronization. | Plain Java tests or non-transactional, non-clustered applications. |
 | `InMemoryIdempotencyRegistry` | Stores results in a local `ConcurrentHashMap`.    | Testing or non-clustered environments.            |
 | `JpaIdempotencyRegistry`      | Stores results in a database using JPA.           | Production, clustered environments.               |
 
@@ -43,6 +44,7 @@ class IdempotencyConfiguration {
 ### JPA-based Registry
 
 The JPA-based registry is suitable for production environments. It persists the results in the database, allowing multiple instances of the worker to share the same idempotency state.
+The application supplies Spring Data JPA, for example through `spring-boot-starter-data-jpa` managed by its Spring Boot BOM.
 
 #### 1. Add Dependency
 
