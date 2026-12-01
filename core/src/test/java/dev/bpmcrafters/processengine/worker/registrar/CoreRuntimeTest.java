@@ -63,9 +63,16 @@ class CoreRuntimeTest {
     }
 
     @Test
+    void rejectsMissingSubscriptionApiWhenCreatingDirectRegistrar() {
+        final var converter = new Jackson2VariableConverter(new ObjectMapper());
+        assertThatThrownBy(() -> new ProcessEngineWorkerRegistrar(null, completion, converter))
+                .isInstanceOf(NullPointerException.class);
+    }
+
+    @Test
     void preparesAnExplicitWorkerForLifecycleRegistrationWithoutSpring() {
-        final var runtime = new ProcessEngineWorkerRegistrar(completion, new Jackson2VariableConverter(new ObjectMapper()));
-        final var participant = runtime.registrationParticipant(new JavaWorker());
+        final var participant = ProcessEngineWorkerRegistrar.registrationParticipant(new JavaWorker(), completion,
+                new Jackson2VariableConverter(new ObjectMapper()));
 
         assertThat(participant.getPhase()).isEqualTo(ProcessApplicationPhase.SUBSCRIPTION_REGISTRATION);
         verifyNoInteractions(subscriptions);

@@ -162,8 +162,6 @@ Build and run the examples with JDK 21. Run `./mvnw --version` from the reposito
 The runnable order-fulfillment examples use the code in `examples/order-fulfillment-common` as a Maven
 dependency. Each application directory contains its own launcher, engine configuration and BPMN resources.
 The HTTP request scripts shared by both applications are in `examples/order-fulfillment-common`.
-Install the Camunda adapter snapshot versions declared in the root POM into your local Maven repository
-before building the examples.
 
 ### Spring Boot 3 with Camunda 7 embedded
 
