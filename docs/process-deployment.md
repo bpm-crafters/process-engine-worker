@@ -34,3 +34,4 @@ dev:
 ```
 
 Auto-deployment requires an adapter that drives the lifecycle and provides a `DeploymentApi` bean.
+If auto-deployment is enabled and no `DeploymentApi` bean is available at `SUBSCRIPTIONS_REGISTERED`, the starter logs a warning and startup continues without deployment.

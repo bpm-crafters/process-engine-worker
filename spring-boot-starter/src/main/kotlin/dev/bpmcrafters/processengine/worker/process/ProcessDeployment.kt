@@ -33,7 +33,10 @@ open class ProcessDeployment internal constructor(
    * Deploys resources, configured via properties.
    **/
   open fun deployResources(): DeploymentInformation? {
-    val deploymentApi = deploymentApiProvider() ?: return null
+    val deploymentApi = deploymentApiProvider() ?: run {
+      logger.warn { "PROCESS-ENGINE-WORKER-053: Skipping process resource deployment because no DeploymentApi bean is available." }
+      return null
+    }
     logger.info { "PROCESS-ENGINE-WORKER-052: Deploying resource(s)." }
     val namedResources = buildList<Resource> {
       try {

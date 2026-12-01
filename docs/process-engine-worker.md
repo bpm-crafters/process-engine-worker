@@ -48,11 +48,10 @@ public class PlainWorker {
 To register an explicit worker during application startup, add its participant to the Process Engine API lifecycle before the application starts:
 
 ```java
-var registrar = new ProcessEngineWorkerRegistrar(completion, converter);
-lifecycle.register(registrar.registrationParticipant(new PlainWorker()));
+lifecycle.register(ProcessEngineWorkerRegistrar.registrationParticipant(new PlainWorker(), completion, converter));
 ```
 
-The participant uses the subscription API provided by the lifecycle at `SUBSCRIPTION_REGISTRATION`.
+The participant creates the registrar at `SUBSCRIPTION_REGISTRATION`, when the lifecycle provides the subscription API.
 The application or its adapter drives the lifecycle.
 
 ## Spring Boot registration

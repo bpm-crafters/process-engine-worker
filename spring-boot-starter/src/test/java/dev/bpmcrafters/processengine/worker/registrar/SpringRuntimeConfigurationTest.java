@@ -18,8 +18,12 @@ import dev.bpmcrafters.processengineapi.springboot.lifecycle.ProcessApplicationL
 import dev.bpmcrafters.processengineapi.task.ServiceTaskCompletionApi;
 import dev.bpmcrafters.processengineapi.task.TaskSubscriptionApi;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
 import org.springframework.boot.SpringApplication;
+import org.springframework.boot.context.event.ApplicationReadyEvent;
 import org.springframework.boot.context.event.ApplicationStartedEvent;
+import org.springframework.boot.test.system.CapturedOutput;
+import org.springframework.boot.test.system.OutputCaptureExtension;
 import org.springframework.context.annotation.AnnotationConfigApplicationContext;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
@@ -35,6 +39,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.*;
 
 class SpringRuntimeConfigurationTest {
+    private static final String PENDING_REGISTRATION_WARNING = "worker bean(s) still pending registration";
     private final TaskSubscriptionApi subscriptions = mock(TaskSubscriptionApi.class);
 
     @Test
@@ -54,12 +59,55 @@ class SpringRuntimeConfigurationTest {
     }
 
     @Test
+    void registersLazyWorkerWhenFirstInitializedAfterLifecycleStartup() {
+        try (final var context = context()) {
+            context.registerBean(LazyWorker.class, definition -> definition.setLazyInit(true));
+            context.refresh();
+            startLifecycle(context);
+            verify(subscriptions).subscribeForTask(argThat(cmd -> "configured-worker".equals(cmd.getTaskDescriptionKey())));
+            verifyNoMoreInteractions(subscriptions);
+
+            context.getBean(LazyWorker.class);
+
+            verify(subscriptions).subscribeForTask(argThat(cmd -> "lazy-worker".equals(cmd.getTaskDescriptionKey())));
+        }
+    }
+
+    @Test
     void doesNotRegisterWorkersWhenDisabled() {
-        try (final var context = context(false)) {
+        try (final var context = context(false, true)) {
             context.refresh();
             startLifecycle(context);
             assertThat(context.getBeansOfType(ProcessEngineStarterRegistrar.class)).isEmpty();
             verifyNoInteractions(subscriptions);
+        }
+    }
+
+    @Test
+    @ExtendWith(OutputCaptureExtension.class)
+    void warnsAtReadinessWhenTheLifecycleWasNotDriven(final CapturedOutput output) {
+        try (final var context = context(true, false)) {
+            context.refresh();
+            startLifecycle(context);
+            assertThat(output.getAll()).doesNotContain(PENDING_REGISTRATION_WARNING);
+
+            ready(context);
+
+            assertThat(output.getAll()).contains("1 " + PENDING_REGISTRATION_WARNING, "SUBSCRIPTION_REGISTRATION");
+        }
+    }
+
+    @Test
+    @ExtendWith(OutputCaptureExtension.class)
+    void staysQuietAtReadinessAfterRegisteringWorkers(final CapturedOutput output) {
+        try (final var context = context()) {
+            context.refresh();
+            startLifecycle(context);
+            verify(subscriptions).subscribeForTask(any());
+
+            ready(context);
+
+            assertThat(output.getAll()).doesNotContain(PENDING_REGISTRATION_WARNING);
         }
     }
 
@@ -75,6 +123,23 @@ class SpringRuntimeConfigurationTest {
             assertThat(context.getBean(IdempotencyRegistry.class)).isSameAs(registry);
             startLifecycle(context);
             verify(subscriptions).subscribeForTask(any());
+        }
+    }
+
+    @Test
+    @ExtendWith(OutputCaptureExtension.class)
+    void warnsWhenStartupDeploymentHasNoDeploymentApi(final CapturedOutput output) {
+        try (final var context = context()) {
+            context.getEnvironment().getPropertySources().addFirst(new MapPropertySource("deployment", Map.of(
+                    "dev.bpm-crafters.process-api.worker.deployment.enabled", "true")));
+            context.register(ProcessEngineWorkerDeploymentAutoConfiguration.class);
+            context.refresh();
+
+            startLifecycle(context);
+
+            assertThat(output.getAll().lines()).anyMatch(line -> line.contains(" WARN ")
+                    && line.contains("Skipping process resource deployment because no DeploymentApi bean is available"));
+            assertThat(context.getBean(ProcessApplicationLifecycle.class).getPhase()).isEqualTo(ProcessApplicationPhase.RUNNING);
         }
     }
 
@@ -115,18 +180,24 @@ class SpringRuntimeConfigurationTest {
         context.publishEvent(new ApplicationStartedEvent(new SpringApplication(), new String[0], context, Duration.ZERO));
     }
 
-    private AnnotationConfigApplicationContext context() {
-        return context(true);
+    private void ready(final AnnotationConfigApplicationContext context) {
+        context.publishEvent(new ApplicationReadyEvent(new SpringApplication(), new String[0], context, Duration.ZERO));
     }
 
-    private AnnotationConfigApplicationContext context(final boolean enabled) {
+    private AnnotationConfigApplicationContext context() {
+        return context(true, true);
+    }
+
+    private AnnotationConfigApplicationContext context(final boolean enabled, final boolean hasSubscriptionApi) {
         when(subscriptions.subscribeForTask(any())).thenReturn(CompletableFuture.completedFuture(null));
         final var context = new AnnotationConfigApplicationContext();
         if (!enabled) {
             context.getEnvironment().getPropertySources().addFirst(new MapPropertySource("test", Map.of(
                     "dev.bpm-crafters.process-api.worker.enabled", "false")));
         }
-        context.registerBean(TaskSubscriptionApi.class, () -> subscriptions);
+        if (hasSubscriptionApi) {
+            context.registerBean(TaskSubscriptionApi.class, () -> subscriptions);
+        }
         context.registerBean(ServiceTaskCompletionApi.class, () -> mock(ServiceTaskCompletionApi.class));
         context.registerBean(ObjectMapper.class, () -> new ObjectMapper());
         context.registerBean(TransactionTemplate.class, () -> mock(TransactionTemplate.class));
@@ -138,6 +209,10 @@ class SpringRuntimeConfigurationTest {
 
     public static class Worker {
         @ProcessEngineWorker("configured-worker") public void work() {}
+    }
+
+    public static class LazyWorker {
+        @ProcessEngineWorker("lazy-worker") public void work() {}
     }
 
     @Configuration(proxyBeanMethods = false)

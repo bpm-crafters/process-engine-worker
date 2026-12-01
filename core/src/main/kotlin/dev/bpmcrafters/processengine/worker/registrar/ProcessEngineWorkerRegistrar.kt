@@ -29,7 +29,7 @@ private val logger = KotlinLogging.logger {}
  **/
 class ProcessEngineWorkerRegistrar(
   private val options: WorkerRuntimeOptions,
-  private val taskSubscriptionApi: TaskSubscriptionApi?,
+  private val taskSubscriptionApi: TaskSubscriptionApi,
   private val taskCompletionApi: ServiceTaskCompletionApi,
   private val variableConverter: VariableConverter,
   private val parameterResolver: ParameterResolver,
@@ -43,7 +43,7 @@ class ProcessEngineWorkerRegistrar(
    * Creates a runtime for ordinary, non-transactional objects with default resolvers and no caching.
    **/
   constructor(
-    taskSubscriptionApi: TaskSubscriptionApi?,
+    taskSubscriptionApi: TaskSubscriptionApi,
     taskCompletionApi: ServiceTaskCompletionApi,
     variableConverter: VariableConverter
   ) : this(
@@ -56,32 +56,32 @@ class ProcessEngineWorkerRegistrar(
 
   private val exceptionResolver = ExceptionResolver()
 
-  /**
-   * Creates a runtime for workers whose subscription API is supplied by the lifecycle.
-   */
-  constructor(taskCompletionApi: ServiceTaskCompletionApi, variableConverter: VariableConverter) :
-    this(null, taskCompletionApi, variableConverter)
+  companion object {
+    /**
+     * Creates a participant that registers a worker using the lifecycle's subscription API.
+     */
+    @JvmStatic
+    fun registrationParticipant(
+      worker: Any,
+      taskCompletionApi: ServiceTaskCompletionApi,
+      variableConverter: VariableConverter
+    ): ProcessApplicationLifecycleParticipant =
+      object : ProcessApplicationLifecycleParticipant {
+        override fun getPhase(): Int = ProcessApplicationPhase.SUBSCRIPTION_REGISTRATION
 
-  /**
-   * Creates a participant that registers an explicitly supplied worker during application startup.
-   */
-  fun registrationParticipant(worker: Any): ProcessApplicationLifecycleParticipant =
-    object : ProcessApplicationLifecycleParticipant {
-      override fun getPhase(): Int = ProcessApplicationPhase.SUBSCRIPTION_REGISTRATION
-
-      override fun onPhase(context: ProcessApplicationLifecycleContext) {
-        register(worker, (context as TaskSubscriptionRegistrationContext).getTaskSubscriptionApi())
+        override fun onPhase(context: ProcessApplicationLifecycleContext) {
+          val subscriptions = (context as TaskSubscriptionRegistrationContext).getTaskSubscriptionApi()
+          ProcessEngineWorkerRegistrar(subscriptions, taskCompletionApi, variableConverter).register(worker)
+        }
       }
-    }
+  }
 
   /**
    * Registers public annotated methods on an ordinary object, without framework interception.
    **/
-  fun register(worker: Any) = register(worker, subscriptionApi())
-
-  private fun register(worker: Any, subscriptions: TaskSubscriptionApi) {
+  fun register(worker: Any) {
     worker.getAnnotatedWorkerMethods().forEach { method ->
-      register(subscriptions, method, requireNotNull(method.workerMetadata(worker.javaClass)), false) { arguments ->
+      register(method, requireNotNull(method.workerMetadata(worker.javaClass)), false) { arguments ->
         method.invoke(worker, *arguments)
       }
     }
@@ -97,14 +97,7 @@ class ProcessEngineWorkerRegistrar(
   /**
    * Keeps concrete parameter/result types separate from inherited annotation metadata.
    **/
-  fun register(method: Method, metadataMethod: Method, isTransactional: Boolean, invoker: WorkerInvoker) =
-    register(subscriptionApi(), method, metadataMethod, isTransactional, invoker)
-
-  private fun subscriptionApi(): TaskSubscriptionApi =
-    checkNotNull(taskSubscriptionApi) { "Direct registration requires a TaskSubscriptionApi" }
-
-  private fun register(
-    subscriptions: TaskSubscriptionApi,
+  fun register(
     method: Method,
     metadataMethod: Method,
     isTransactional: Boolean,
@@ -127,7 +120,7 @@ class ProcessEngineWorkerRegistrar(
       null // null means no limitation
     }
 
-    val subscription = subscriptions.subscribeForTask(
+    val subscription = taskSubscriptionApi.subscribeForTask(
       subscribe(
         topic = topic,
         payloadDescription = variableNames,

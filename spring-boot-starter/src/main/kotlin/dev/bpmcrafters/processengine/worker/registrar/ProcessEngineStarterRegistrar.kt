@@ -12,17 +12,22 @@ import dev.bpmcrafters.processengineapi.lifecycle.TaskSubscriptionRegistrationCo
 import dev.bpmcrafters.processengineapi.task.ServiceTaskCompletionApi
 import dev.bpmcrafters.processengineapi.task.TaskInformation
 import dev.bpmcrafters.processengineapi.task.TaskSubscriptionApi
+import io.github.oshai.kotlinlogging.KotlinLogging
 import org.springframework.aop.support.AopUtils
 import org.springframework.beans.factory.SmartInitializingSingleton
 import org.springframework.beans.factory.config.BeanPostProcessor
 import org.springframework.boot.autoconfigure.AutoConfiguration
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty
+import org.springframework.boot.context.event.ApplicationReadyEvent
+import org.springframework.context.ApplicationListener
 import org.springframework.context.annotation.Lazy
 import org.springframework.core.BridgeMethodResolver
 import org.springframework.transaction.support.TransactionTemplate
 import org.springframework.util.ClassUtils
 import java.lang.reflect.Method
 import java.time.Duration
+
+private val logger = KotlinLogging.logger {}
 
 /**
  * Spring discovery and transaction adapter for the framework-neutral worker runtime.
@@ -40,13 +45,28 @@ class ProcessEngineStarterRegistrar(
   @param:Lazy private val transactionalTemplate: TransactionTemplate,
   @param:Lazy private val processEngineWorkerMetrics: ProcessEngineWorkerMetrics,
   @param:Lazy private val idempotencyRegistry: IdempotencyRegistry
-) : BeanPostProcessor, SmartInitializingSingleton, ProcessApplicationLifecycleParticipant {
+) : BeanPostProcessor, SmartInitializingSingleton, ProcessApplicationLifecycleParticipant, ApplicationListener<ApplicationReadyEvent> {
+
+  private sealed interface RegistrationState {
+    data object Pending : RegistrationState
+    class Active(val subscriptions: TaskSubscriptionApi) : RegistrationState
+  }
 
   private val pendingRegistrations = mutableListOf<(TaskSubscriptionApi) -> Unit>()
-  private var activeSubscriptionApi: TaskSubscriptionApi? = null
+  private var registrationState: RegistrationState = RegistrationState.Pending
 
   override fun afterSingletonsInstantiated() {
     lifecycle.register(this)
+  }
+
+  override fun onApplicationEvent(event: ApplicationReadyEvent) {
+    val pendingCount = synchronized(pendingRegistrations) { pendingRegistrations.size }
+    if (pendingCount > 0) {
+      logger.warn {
+        "Application is ready with $pendingCount worker bean(s) still pending registration. " +
+          "Check that the process engine adapter or lifecycle bridge drives the SUBSCRIPTION_REGISTRATION phase."
+      }
+    }
   }
 
   override fun getPhase(): Int = ProcessApplicationPhase.SUBSCRIPTION_REGISTRATION
@@ -56,7 +76,7 @@ class ProcessEngineStarterRegistrar(
     while (true) {
       val registrations = synchronized(pendingRegistrations) {
         if (pendingRegistrations.isEmpty()) {
-          activeSubscriptionApi = subscriptions
+          registrationState = RegistrationState.Active(subscriptions)
           return
         }
         pendingRegistrations.toList().also { pendingRegistrations.clear() }
@@ -95,9 +115,12 @@ class ProcessEngineStarterRegistrar(
     }
     // Beans initialized after startup use the same API for dynamic subscriptions.
     val subscriptions = synchronized(pendingRegistrations) {
-      activeSubscriptionApi ?: run {
-        pendingRegistrations += register
-        return bean
+      when (val state = registrationState) {
+        RegistrationState.Pending -> {
+          pendingRegistrations += register
+          return bean
+        }
+        is RegistrationState.Active -> state.subscriptions
       }
     }
     register(subscriptions)
