@@ -9,6 +9,10 @@ import dev.bpmcrafters.processengine.worker.idempotency.IdempotencyRegistry
 import dev.bpmcrafters.processengine.worker.idempotency.NoOpIdempotencyRegistry
 import dev.bpmcrafters.processengine.worker.registrar.metrics.ProcessEngineWorkerMetricsNoOp
 import dev.bpmcrafters.processengineapi.CommonRestrictions
+import dev.bpmcrafters.processengineapi.lifecycle.ProcessApplicationLifecycleContext
+import dev.bpmcrafters.processengineapi.lifecycle.ProcessApplicationLifecycleParticipant
+import dev.bpmcrafters.processengineapi.lifecycle.ProcessApplicationPhase
+import dev.bpmcrafters.processengineapi.lifecycle.TaskSubscriptionRegistrationContext
 import dev.bpmcrafters.processengineapi.task.*
 import io.github.oshai.kotlinlogging.KotlinLogging
 import java.lang.reflect.Method
@@ -53,12 +57,34 @@ class ProcessEngineWorkerRegistrar(
 
   private val exceptionResolver = ExceptionResolver()
 
+  companion object {
+    /**
+     * Creates a participant that registers a worker using the lifecycle's subscription API.
+     */
+    @JvmStatic
+    fun registrationParticipant(
+      worker: Any,
+      taskCompletionApi: ServiceTaskCompletionApi,
+      variableConverter: VariableConverter
+    ): ProcessApplicationLifecycleParticipant =
+      object : ProcessApplicationLifecycleParticipant {
+        override fun getPhase(): Int = ProcessApplicationPhase.SUBSCRIPTION_REGISTRATION
+
+        override fun onPhase(context: ProcessApplicationLifecycleContext) {
+          val subscriptions = (context as TaskSubscriptionRegistrationContext).getTaskSubscriptionApi()
+          ProcessEngineWorkerRegistrar(subscriptions, taskCompletionApi, variableConverter).register(worker)
+        }
+      }
+  }
+
   /**
    * Registers public annotated methods on an ordinary object, without framework interception.
    **/
   fun register(worker: Any) {
     worker.getAnnotatedWorkerMethods().forEach { method ->
-      register(method, requireNotNull(method.workerMetadata(worker.javaClass)), false) { arguments -> method.invoke(worker, *arguments) }
+      register(method, requireNotNull(method.workerMetadata(worker.javaClass)), false) { arguments ->
+        method.invoke(worker, *arguments)
+      }
     }
   }
 
@@ -130,7 +156,12 @@ class ProcessEngineWorkerRegistrar(
   /**
    * Keeps concrete parameter/result types separate from inherited annotation metadata.
    **/
-  fun register(method: Method, metadataMethod: Method, isTransactional: Boolean, invoker: WorkerInvoker) {
+  fun register(
+    method: Method,
+    metadataMethod: Method,
+    isTransactional: Boolean,
+    invoker: WorkerInvoker
+  ) {
     val topic = metadataMethod.getTopic()
     val payloadReturnType = resultResolver.payloadReturnType(method)
     val autoCompleteTask = metadataMethod.getAutoComplete()

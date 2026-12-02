@@ -5,7 +5,7 @@
   <parent>
     <groupId>dev.bpm-crafters.process-engine-worker</groupId>
     <artifactId>process-engine-worker-quarkus-parent</artifactId>
-    <version>0.8.6-SNAPSHOT</version>
+    <version>0.9.1-SNAPSHOT</version>
     <relativePath>../../quarkus-extension/pom.xml</relativePath>
   </parent>
   <artifactId>process-engine-worker-example-quarkus-order-fullfillment</artifactId>
@@ -17,6 +17,8 @@
     <dokka.skip>true</dokka.skip>
     <maven.javadoc.skip>true</maven.javadoc.skip>
     <maven.source.skip>true</maven.source.skip>
+    <!-- The example's lifecycle bridge wraps the Camunda 8.8 adapter and SDK. -->
+    <quarkus-example-c8-adapter.version>2026.09.1</quarkus-example-c8-adapter.version>
   </properties>
   <dependencies>
     <dependency>
@@ -28,7 +30,7 @@
     <dependency>
       <groupId>dev.bpm-crafters.process-engine-adapters</groupId>
       <artifactId>process-engine-adapter-camunda-platform-c8-core</artifactId>
-      <version>${process-engine-adapters-c8.version}</version>
+      <version>${quarkus-example-c8-adapter.version}</version>
     </dependency>
     <!-- The example uses both artifacts directly. Align them with the worker lifecycle rather than
          letting the C8 core adapter's older transitive dependencies win Maven mediation. -->
@@ -96,7 +98,7 @@
         <directory>src/main/resources</directory>
       </resource>
       <resource>
-        <directory>../order-fulfillment/src/main/resources</directory>
+        <directory>../order-fulfillment-spb4/src/main/resources</directory>
         <includes>
           <include>C8/Order Fulfillment.bpmn</include>
         </includes>
