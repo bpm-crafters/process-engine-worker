@@ -8,10 +8,10 @@
 
 ## Purpose of the library
 
-A small opinionated annotated-based SpringBoot worker implementation for creation of 
-external task workers using Process-Engine-API.
+A small, annotation-based worker library for external tasks using Process Engine API.
+Use framework-neutral core, the Spring Boot starter, or the Quarkus extension.
 
-## How to use 
+## How to use with Spring Boot
 
 Add the following dependency to your project's class path:
 
@@ -110,6 +110,44 @@ will be completed without empty payload. This functionality is provided by the `
 
 If you want to throw a BPMN error, please throw an instance of a `BPMNErrorOccured`.
 
+## How to use with Quarkus
+
+The extension requires Java 21 or later and Quarkus 3.37.3 or later.
+
+Add the quarkus extension to your project:
+
+```xml
+<dependency>
+  <groupId>dev.bpm-crafters.process-engine-worker</groupId>
+  <artifactId>process-engine-worker-quarkus</artifactId>
+  <version>${process-engine-worker.version}</version>
+</dependency>
+```
+
+The extension does not bundle an engine adapter. Your application or adapter must
+provide exactly one default-qualified CDI bean of each type: `TaskSubscriptionApi`
+and `ServiceTaskCompletionApi` (both in `dev.bpmcrafters.processengineapi.task`).
+Active workers cannot start if either bean is missing or ambiguous.
+
+Implement a worker:
+
+```kotlin
+import dev.bpmcrafters.processengine.worker.ProcessEngineWorker
+import dev.bpmcrafters.processengine.worker.Variable
+import jakarta.enterprise.context.ApplicationScoped
+
+@ApplicationScoped
+class GreetingWorker {
+  @ProcessEngineWorker(topic = "greet")
+  fun greet(@Variable(name = "name") name: String): Map<String, Any?> =
+    mapOf("greeting" to "Hello $name")
+}
+```
+
+For more details, see [Quarkus worker registration](docs/process-engine-worker.md#quarkus-registration),
+the [Quarkus lifecycle bridge](docs/quarkus-lifecycle-bridge.md), and the
+[Quarkus example](examples/quarkus-order-fullfillment/README.md).
+
 ## Customizations
 
 You might want to register your own parameter resolution strategies. For this purpose, please construct 
@@ -152,14 +190,17 @@ class MyConfig {
 
 ```
 
-If you want to switch the entire library off (for example you are in the context of an integration test, and parts of your Process Engine API are deactivated),
-you can do it by setting the property `dev.bpm-crafters.process-api.worker.enabled` to `false`.
+To disable the worker runtime, for example in an integration test, set
+`dev.bpm-crafters.process-api.worker.enabled=false`.
+In Quarkus, this does not disable [startup resource deployment](docs/process-deployment.md#quarkus)
+or a [lifecycle bridge](docs/quarkus-lifecycle-bridge.md#add-and-configure-the-bridge)
+that you explicitly enabled. Configure those separately.
 
 ## Examples
 
 Build and run the examples with JDK 21. Run `./mvnw --version` from the repository root to check which JDK Maven uses.
 
-The runnable order-fulfillment examples use the code in `examples/order-fulfillment-common` as a Maven
+The two Spring Boot order-fulfillment examples use the code in `examples/order-fulfillment-common` as a Maven
 dependency. Each application directory contains its own launcher, engine configuration and BPMN resources.
 The HTTP request scripts shared by both applications are in `examples/order-fulfillment-common`.
 
@@ -210,4 +251,3 @@ HTTP client tests using your IntelliJ, located in the example directory.
 Don't forget to first deploy the process! 
 Either manually via operate / modeler, or with the HTTP client script: 
 c8-deploy-process.http
-

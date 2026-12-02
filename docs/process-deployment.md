@@ -3,7 +3,9 @@ title: Process Deployment
 ---
 
 Process Deployment supports deployments of process resources like BPMN and DMN files to the Process Engine.
-It is built on top of the Process Engine API and provides a simple way to deploy process resources automatically on spring boot startup.
+It is built on top of Process Engine API and supports startup deployment in Spring Boot and Quarkus.
+
+## Spring Boot
 
 Add the Process Engine Worker dependency to your projects classpath and you are ready to go. In Maven add the following to your `pom.xml`:
 
@@ -35,3 +37,43 @@ dev:
 
 Auto-deployment requires an adapter that drives the lifecycle and provides a `DeploymentApi` bean.
 If auto-deployment is enabled and no `DeploymentApi` bean is available at `SUBSCRIPTIONS_REGISTERED`, the starter logs a warning and startup continues without deployment.
+
+## Quarkus
+
+Startup deployment is disabled by default. Supply a CDI `DeploymentApi` bean and set `dev.bpm-crafters.process-api.worker.deployment.enabled=true`.
+
+Startup deployment completes before normal delivery begins in the [Quarkus lifecycle bridge](quarkus-lifecycle-bridge.md).
+You can also use startup deployment on its own: keep the worker extension on the classpath, disable worker registration, and supply only a `DeploymentApi` bean. No subscription or completion client is needed.
+
+Add the Process Engine Worker dependency to your projects classpath and you are ready to go. In Maven add the following to your `pom.xml`:
+
+```xml
+<dependency>
+  <groupId>dev.bpm-crafters.process-engine-worker</groupId>
+  <artifactId>process-engine-worker-quarkus</artifactId>
+  <version>${process-engine-worker.version}</version>
+</dependency>
+```
+
+Provide a `DeploymentApi` bean manually or use the process-engine-api quarkus extension adapter for your engine.
+The bpmn and dmn files should be placed for deployment on the classpath like e.g. the `src/main/resources/**` folders
+
+You can configure the deployment by adding the following properties to your `application.properties` or `application.yml`:
+
+```yaml
+dev:
+  bpm-crafters:
+    process-api:
+      worker:
+        deployment:
+          enabled: true # Enable or disable the deployment
+          deployment-timeout-in-seconds: 30
+          bpmn-resource-pattern: "classpath*:/**/*.bpmn"
+          dmn-resource-pattern: "classpath*:/**/*.dmn"
+```
+
+For manual deployment, inject
+`dev.bpmcrafters.processengine.worker.quarkus.deploymentresource.ProcessDeployment`
+and call `deployResources()`.
+
+**Note:** Deployment resources are fixed in quarkus at build time. You have to rebuild the application to deploy changes in bpmn, dmn, ... .
