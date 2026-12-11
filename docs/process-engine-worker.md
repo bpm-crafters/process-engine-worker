@@ -3,7 +3,7 @@ title: Process Engine Worker
 ---
 
 Process Engine Worker is an independent component built on top of Process Engine API in order to accelerate the development of agnostic workers
-for any process engine supported by Process Engine API. Its core runs without Spring; the Spring Boot starter adds framework integration. It abstracts from specific worker clients and
+for any process engine supported by Process Engine API. Its core runs without Spring; the Spring Boot starter and Quarkus extension add framework integration. It abstracts from specific worker clients and
 API and allows to build universal workers.
 
 ## Framework-neutral registration
@@ -130,6 +130,43 @@ To read the effective names, use the worker reflection helpers. In Kotlin, impor
 `ReflectionUtilsKt.getTopic(method)` and `ReflectionUtilsKt.extractVariableName(parameter)` in the
 same package.
 
+## Quarkus registration
+
+First of all add the Process Engine Worker dependency to your projects classpath. In Maven add the following to your `pom.xml`:
+
+```xml
+<dependency>
+  <groupId>dev.bpm-crafters.process-engine-worker</groupId>
+  <artifactId>process-engine-worker-quarkus</artifactId>
+  <version>${process-engine-worker.version}</version>
+</dependency>
+```
+
+The extension does not bundle an engine adapter. Your application or adapter must
+provide exactly one default-qualified CDI bean of each type: `TaskSubscriptionApi`
+and `ServiceTaskCompletionApi` (both in `dev.bpmcrafters.processengineapi.task`).
+Active workers cannot start if either bean is missing or ambiguous.
+
+The extension includes the [Quarkus lifecycle bridge](quarkus-lifecycle-bridge.md).
+It discovers worker descriptors at build time and registers workers at runtime in the initial subscription phase.
+
+Now annotate a method with a special annotation `@ProcessEngineWorker` to define a worker inside a `@ApplicationScoped` or `@Singleton` CDI bean:
+
+```kotlin
+import dev.bpmcrafters.processengine.worker.ProcessEngineWorker
+import dev.bpmcrafters.processengine.worker.Variable
+import jakarta.enterprise.context.ApplicationScoped
+
+@ApplicationScoped
+class GreetingWorker {
+  @ProcessEngineWorker(topic = "greet")
+  fun greet(@Variable(name = "name") name: String): Map<String, Any?> =
+    mapOf("greeting" to "Hello $name")
+}
+```
+
+The quarkus implementation supports the same properties as the spring-boot version.
+
 ## Method parameter resolution
 
 Parameter resolution of the method annotated with `ProcessEngineWorker` is based on a set of strategies
@@ -190,9 +227,28 @@ Keep the default and use the [idempotency registry](idempotency.md), so that a s
 
 ## Custom Retries and Backoffs
 
-In your code you can throw a `dev.bpmcrafters.processengine.worker.FailJobException` to manually manage retries and backoffs
-or you can configure `dev.bpm-crafters.process-api.worker.backoff-exceptions` to automatically back off for a specific duration
-and not decrement the retry counter.
+Throw `dev.bpmcrafters.processengine.worker.FailJobException` to set the retry count and delay explicitly.
+These values take precedence even if its cause matches a configured exception.
+
+Configure `dev.bpm-crafters.process-api.worker.backoff-exceptions` to delay retries for specific exception classes.
+
+In Quarkus `application.properties`, quote the fully qualified class name so the dots stay part of the map key:
+
+```properties
+dev.bpm-crafters.process-api.worker.backoff-exceptions."java.net.ConnectException"=PT10S
+```
+
+For `application.yml`, use the bracketed map key. To use YAML configuration in Quarkus, add the optional
+`io.quarkus:quarkus-config-yaml` extension:
+
+```yaml
+dev:
+  bpm-crafters:
+    process-api:
+      worker:
+        backoff-exceptions:
+          "[java.net.ConnectException]": PT10S
+```
 
 ## Configuration
 
@@ -206,6 +262,8 @@ dev:
         registerProcessWorkers: true # Enable or disable automatic worker registration
         completeTasksBeforeCommit: false # Determines whether tasks are completed before transaction commit
         tenantId: my-tenant # Specify the tenant ID for all workers, can be overridden by the value in the `@ProcessEngineWorker` annotation
-        backoff-exceptions:
-          "[java.net.ConnectException]": PT10S # Enables retries for specific exceptions. This can be used to prevent incidents, e.g. when a service is not reachable.
+        backoff-exceptions: # # Enables retries for specific exceptions. This can be used to prevent incidents, e.g. when a service is not reachable.
+          "[java.net.ConnectException]": PT10S
 ```
+
+Use for quarkus kebab-case configurations like, `tenant-id`, `complete-tasks-before-commit`, `register-process-workers`, ...
