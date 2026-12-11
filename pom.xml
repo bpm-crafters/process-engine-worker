@@ -19,7 +19,7 @@
 
   <properties>
     <maven.compiler.release>${java.version}</maven.compiler.release>
-    <spring-boot.version>3.5.16</spring-boot.version>
+    <spring-boot.version>4.2.0</spring-boot.version>
     <jackson3.version>3.3.0</jackson3.version>
     <process-engine-api.version>1.8</process-engine-api.version>
     <process-engine-api-lifecycle-spring-boot.version>2026.11.3</process-engine-api-lifecycle-spring-boot.version>
