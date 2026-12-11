@@ -163,10 +163,30 @@ is a checked exception, in order to comply with Spring behavior of not rolling b
 
 ## Transactional support
 
-The worker method can be marked transactional by adding Spring or Jakarta EE transactional annotations to the method or to the worker class.
-If the annotation `@org.springframework.transaction.annotation.Transactional` with propagation `REQUIRES`, `REQUIRES_NEW`, `SUPPORTS` and `MANDATORY`
-is used, the library will execute the worker method and the completion of the external task via API in the same transaction. This will lead to
-a transaction rollback, if the external task can't be completed (e.g. due to a network error).
+You can make a worker method transactional with a Spring or Jakarta EE `@Transactional` annotation on the method or the worker class.
+The library recognizes the propagations `REQUIRED`, `REQUIRES_NEW`, `SUPPORTS` and `MANDATORY`.
+
+By default, the library completes the task only after the transaction has committed.
+If the completion then fails, your changes are already saved.
+The engine delivers the task again, and the worker runs a second time.
+
+To complete the task inside the transaction, set `completion = BEFORE_COMMIT` on `@ProcessEngineWorker`, or `completeTasksBeforeCommit: true` for all workers.
+A failed completion then rolls back your changes.
+
+This only works with an embedded engine, and only if:
+
+* the engine uses the same transaction manager and data source as your application, and
+* the adapter runs engine commands on the worker's thread. Its default executor uses `ForkJoinPool.commonPool()`. Replace it with this bean:
+
+```kotlin
+import dev.bpmcrafters.processengineapi.adapter.c7.embedded.shared.EngineCommandExecutor
+
+@Bean
+fun engineCommandExecutor() = EngineCommandExecutor { it.run() }
+```
+
+With a remote engine or Camunda 8, the completion can never be part of your transaction.
+Keep the default and use the [idempotency registry](idempotency.md), so that a second delivery does not run the worker again.
 
 ## Custom Retries and Backoffs
 
