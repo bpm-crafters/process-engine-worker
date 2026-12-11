@@ -164,9 +164,24 @@ is a checked exception, in order to comply with Spring behavior of not rolling b
 ## Transactional support
 
 The worker method can be marked transactional by adding Spring or Jakarta EE transactional annotations to the method or to the worker class.
-If the annotation `@org.springframework.transaction.annotation.Transactional` with propagation `REQUIRES`, `REQUIRES_NEW`, `SUPPORTS` and `MANDATORY`
-is used, the library will execute the worker method and the completion of the external task via API in the same transaction. This will lead to
-a transaction rollback, if the external task can't be completed (e.g. due to a network error).
+If the annotation `@org.springframework.transaction.annotation.Transactional` with propagation `REQUIRED`, `REQUIRES_NEW`, `SUPPORTS` or `MANDATORY`
+is used, the library runs the worker method in a transaction.
+
+By default (`completeTasksBeforeCommit: false`, or `completion = AFTER_COMMIT`), the task is completed **after** that transaction has committed,
+so work and completion are not atomic. If the completion fails (optimistic locking, an expired lock, the application stopping in between),
+the engine delivers the task again (while retries remain) and the committed work runs a second time.
+
+Only `completion = BEFORE_COMMIT` (or `completeTasksBeforeCommit: true`) completes the task inside the transaction, so a failing completion
+rolls back the work. On an embedded engine this needs the engine to share the application's transaction manager and data source, and the
+adapter to run engine commands on the caller's thread instead of `ForkJoinPool.commonPool()`:
+
+```kotlin
+@Bean
+fun engineCommandExecutor() = EngineCommandExecutor { it.run() } // dev.bpmcrafters.processengineapi.adapter.c7.embedded.shared
+```
+
+On a remote engine or Camunda 8, completion is never part of the worker's transaction: keep `AFTER_COMMIT` and use the
+[idempotency registry](idempotency.md).
 
 ## Custom Retries and Backoffs
 
