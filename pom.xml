@@ -23,7 +23,7 @@
     <jackson3.version>3.3.0</jackson3.version>
     <process-engine-api.version>1.8</process-engine-api.version>
     <process-engine-api-lifecycle-spring-boot.version>2026.11.3</process-engine-api-lifecycle-spring-boot.version>
-    <process-engine-api-lifecycle-quarkus.version>2026.12.1-SNAPSHOT</process-engine-api-lifecycle-quarkus.version>
+    <process-engine-api-lifecycle-quarkus.version>2026.12.1</process-engine-api-lifecycle-quarkus.version>
     <process-engine-adapters-c7.version>2026.11.3</process-engine-adapters-c7.version>
     <process-engine-adapters-c8.version>2026.11.1</process-engine-adapters-c8.version>
     <!-- TEST -->
