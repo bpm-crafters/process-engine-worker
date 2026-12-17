@@ -142,13 +142,14 @@ First of all add the Process Engine Worker dependency to your projects classpath
 </dependency>
 ```
 
-The extension does not bundle an engine adapter. Your application or adapter must
-provide exactly one default-qualified CDI bean of each type: `TaskSubscriptionApi`
-and `ServiceTaskCompletionApi` (both in `dev.bpmcrafters.processengineapi.task`).
-Active workers cannot start if either bean is missing or ambiguous.
+The extension discovers worker descriptors at build time and registers workers at runtime in the initial subscription phase.
+It does not bundle an engine adapter. When the extension has workers to register and registration is enabled,
+worker startup checks that CDI can resolve exactly one default-qualified `TaskSubscriptionApi` and one
+default-qualified `ServiceTaskCompletionApi` (both in `dev.bpmcrafters.processengineapi.task`).
 
-The extension includes the [Quarkus lifecycle bridge](quarkus-lifecycle-bridge.md).
-It discovers worker descriptors at build time and registers workers at runtime in the initial subscription phase.
+The extension includes the standalone
+[Quarkus lifecycle bridge](https://github.com/bpm-crafters/process-engine-api-lifecycle-quarkus/blob/develop/docs/quarkus-bridge.md)
+transitively. The bridge starts the lifecycle when CDI resolves an unqualified `TaskSubscriptionApi`.
 
 Now annotate a method with a special annotation `@ProcessEngineWorker` to define a worker inside a `@ApplicationScoped` or `@Singleton` CDI bean:
 

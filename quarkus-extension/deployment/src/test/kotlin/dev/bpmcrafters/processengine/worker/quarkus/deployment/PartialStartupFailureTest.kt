@@ -2,8 +2,9 @@ package dev.bpmcrafters.processengine.worker.quarkus.deployment
 
 import dev.bpmcrafters.processengine.worker.ProcessEngineWorker
 import dev.bpmcrafters.processengineapi.Empty
+import dev.bpmcrafters.processengineapi.lifecycle.ProcessApplicationLifecycle
+import dev.bpmcrafters.processengineapi.lifecycle.ProcessApplicationPhase
 import dev.bpmcrafters.processengineapi.quarkus.lifecycle.ProcessApplicationStoppingEvent
-import dev.bpmcrafters.processengineapi.quarkus.lifecycle.QuarkusProcessApplicationLifecycleDriver
 import dev.bpmcrafters.processengineapi.task.SubscribeForTaskCmd
 import dev.bpmcrafters.processengineapi.task.TaskSubscription
 import dev.bpmcrafters.processengineapi.task.UnsubscribeFromTaskCmd
@@ -19,6 +20,7 @@ import org.assertj.core.api.Assertions.assertThat
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.extension.RegisterExtension
 import java.util.concurrent.CompletableFuture
+import java.util.concurrent.TimeUnit
 
 class PartialStartupFailureTest {
   companion object {
@@ -28,7 +30,7 @@ class PartialStartupFailureTest {
     @JvmField
     @RegisterExtension
     val APP = QuarkusExtensionTest().setBeforeAllCustomizer {
-      System.clearProperty(UNSUBSCRIBED)
+      System.setProperty(UNSUBSCRIBED, "0")
       System.setProperty(DESTROYED, "0")
     }.withApplicationRoot {
       it.addClasses(TwoWorkers::class.java, FailingEngine::class.java, WorkerExtensionTest.Engine::class.java, Handle::class.java)
@@ -37,7 +39,7 @@ class PartialStartupFailureTest {
         assertThat(it).hasStackTraceContaining("subscription failed")
         assertThat(it).hasStackTraceContaining("cleanup unsubscribe failed")
         assertThat(it).hasStackTraceContaining("fatal stopping observer")
-        assertThat(System.getProperty(UNSUBSCRIBED)).isEqualTo("true")
+        assertThat(System.getProperty(UNSUBSCRIBED)).isEqualTo("1")
         assertThat(System.getProperty(DESTROYED)).isEqualTo("2")
       }.setAfterAllCustomizer {
         System.clearProperty(UNSUBSCRIBED)
@@ -68,21 +70,28 @@ class PartialStartupFailureTest {
   @Alternative
   @Priority(1)
   class FailingEngine : WorkerExtensionTest.Engine() {
-    @Inject lateinit var driver: QuarkusProcessApplicationLifecycleDriver
+    @Inject lateinit var lifecycle: ProcessApplicationLifecycle
     private var subscriptionCount = 0
+    private val acquired = Handle()
+
     override fun subscribeForTask(command: SubscribeForTaskCmd): CompletableFuture<TaskSubscription> {
       if (++subscriptionCount == 2) return CompletableFuture.failedFuture(IllegalStateException("subscription failed"))
-      driver.stopLifecycle()
-      return CompletableFuture.completedFuture(Handle())
+      return CompletableFuture.completedFuture(acquired)
     }
 
     override fun unsubscribe(command: UnsubscribeFromTaskCmd): CompletableFuture<Empty> {
-      System.setProperty(UNSUBSCRIBED, "true")
-      return CompletableFuture.failedFuture(IllegalStateException("cleanup unsubscribe failed"))
+      assertThat(command.subscription).isSameAs(acquired)
+      return CompletableFuture.supplyAsync<Empty> {
+        // This call needs the coordinator monitor, even though rollback already requested STOPPED.
+        lifecycle.transitionTo(ProcessApplicationPhase.STOPPING)
+        System.setProperty(UNSUBSCRIBED, (System.getProperty(UNSUBSCRIBED).toInt() + 1).toString())
+        throw IllegalStateException("cleanup unsubscribe failed")
+      }.orTimeout(5, TimeUnit.SECONDS)
     }
 
     @PreDestroy
     fun destroyed() {
+      assertThat(System.getProperty(UNSUBSCRIBED)).isEqualTo("1")
       System.setProperty(DESTROYED, (System.getProperty(DESTROYED).toInt() + 1).toString())
     }
   }

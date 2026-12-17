@@ -1,11 +1,13 @@
 package dev.bpmcrafters.processengine.worker.quarkus.deploymentresource
 
 import dev.bpmcrafters.processengine.worker.ProcessEngineWorker
+import dev.bpmcrafters.processengine.worker.quarkus.WorkerRuntime
 import dev.bpmcrafters.processengine.worker.quarkus.deployment.WorkerExtensionTest
 import dev.bpmcrafters.processengineapi.deploy.DeploymentInformation
 import dev.bpmcrafters.processengineapi.quarkus.lifecycle.ProcessApplicationRunningEvent
 import dev.bpmcrafters.processengineapi.quarkus.lifecycle.ProcessApplicationStoppedEvent
-import dev.bpmcrafters.processengineapi.quarkus.lifecycle.QuarkusProcessApplicationLifecycleDriver
+import dev.bpmcrafters.processengineapi.lifecycle.ProcessApplicationLifecycle
+import dev.bpmcrafters.processengineapi.lifecycle.ProcessApplicationPhase
 import dev.bpmcrafters.processengineapi.task.SubscribeForTaskCmd
 import dev.bpmcrafters.processengineapi.task.TaskSubscription
 import dev.bpmcrafters.processengineapi.task.TaskInformation
@@ -38,7 +40,8 @@ class LifecycleDeploymentOrderTest {
   }
 
   @Inject lateinit var deployment: RecordingDeployment
-  @Inject lateinit var driver: QuarkusProcessApplicationLifecycleDriver
+  @Inject lateinit var runtime: WorkerRuntime
+  @Inject lateinit var lifecycle: ProcessApplicationLifecycle
   @Inject lateinit var engine: Engine
   @Inject lateinit var transactions: TransactionManager
 
@@ -56,7 +59,8 @@ class LifecycleDeploymentOrderTest {
       }
       // After-commit was admitted but its managed task cannot start until this sole thread returns.
       assertThat(engine.completionCounts).isEmpty()
-      driver.stopLifecycle()
+      runtime.shutdownWorkers()
+      lifecycle.transitionTo(ProcessApplicationPhase.STOPPED)
     }
     stopped.get(5, TimeUnit.SECONDS)
     assertThat(engine.completionCounts).containsOnlyKeys("committed").containsEntry("committed", 1)

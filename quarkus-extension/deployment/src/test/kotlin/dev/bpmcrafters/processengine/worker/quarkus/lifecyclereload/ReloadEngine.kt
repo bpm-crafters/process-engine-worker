@@ -8,7 +8,6 @@ import dev.bpmcrafters.processengineapi.MetaInfoAware
 import dev.bpmcrafters.processengineapi.lifecycle.ProcessApplicationLifecycle
 import dev.bpmcrafters.processengineapi.lifecycle.ProcessApplicationPhase
 import dev.bpmcrafters.processengineapi.quarkus.lifecycle.ProcessEngineApiLifecycleEvent
-import dev.bpmcrafters.processengineapi.quarkus.lifecycle.QuarkusProcessApplicationLifecycleDriver.Companion.STARTUP_PRIORITY
 import dev.bpmcrafters.processengineapi.task.*
 import io.quarkus.runtime.StartupEvent
 import jakarta.annotation.PreDestroy
@@ -32,18 +31,18 @@ class ReloadEngine @Inject constructor(
   private var generation = 0
   private val subscription = AtomicReference<Subscription>()
 
-  fun beforeBridge(@Observes @Priority(STARTUP_PRIORITY - 1) event: StartupEvent) {
+  fun beforeBridge(@Observes event: StartupEvent) {
     check(generation == 0) { "Dev-mode generations must not share engine fixtures" }
     generation = ReloadTrace.startGeneration(lifecycle.getPhase())
   }
 
   fun phase(@Observes @Priority(2000) event: ProcessEngineApiLifecycleEvent) {
-    val phase = event.getPhase()
+    val phase = event.context.getPhase()
     if (phase == ProcessApplicationPhase.STOPPED) check(subscription.get() == null)
     record("phase:$phase")
   }
 
-  fun deliverAfterBridge(@Observes @Priority(STARTUP_PRIORITY + 1) event: StartupEvent) {
+  fun deliverAfterBridge(@Observes @Priority(Int.MAX_VALUE) event: StartupEvent) {
     record("ready:${lifecycle.getPhase()}")
     deliver("reload-$generation")
     if (generation == 1) {

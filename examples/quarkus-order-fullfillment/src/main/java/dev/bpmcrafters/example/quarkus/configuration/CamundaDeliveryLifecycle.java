@@ -4,12 +4,18 @@ import dev.bpmcrafters.example.quarkus.adapter.in.worker.NotificationIntake;
 import dev.bpmcrafters.processengineapi.Empty;
 import dev.bpmcrafters.processengineapi.adapter.c8.task.delivery.SubscribingRefreshingZeebeJobUserTaskDelivery;
 import dev.bpmcrafters.processengineapi.adapter.c8.task.delivery.SubscribingServiceTaskDelivery;
-import dev.bpmcrafters.processengineapi.quarkus.lifecycle.LifecycleShutdownBarrier;
-import dev.bpmcrafters.processengineapi.quarkus.lifecycle.LifecycleShutdownParticipant;
+import dev.bpmcrafters.processengineapi.lifecycle.ProcessApplicationLifecycleContext;
+import dev.bpmcrafters.processengineapi.lifecycle.ProcessApplicationLifecycleParticipant;
+import dev.bpmcrafters.processengineapi.lifecycle.ProcessApplicationPhase;
 import dev.bpmcrafters.processengineapi.quarkus.lifecycle.ProcessApplicationRunningEvent;
 import dev.bpmcrafters.processengineapi.quarkus.lifecycle.TaskSubscriptionRegistrationEvent;
 import dev.bpmcrafters.processengineapi.task.*;
+import io.quarkus.runtime.ShutdownEvent;
+import jakarta.annotation.Priority;
+import jakarta.enterprise.context.ApplicationScoped;
+import jakarta.enterprise.context.BeforeDestroyed;
 import jakarta.enterprise.event.Observes;
+import jakarta.enterprise.event.Reception;
 import jakarta.enterprise.inject.Instance;
 import jakarta.inject.Singleton;
 import org.eclipse.microprofile.config.inject.ConfigProperty;
@@ -23,7 +29,11 @@ import java.util.concurrent.TimeUnit;
 import java.util.function.Supplier;
 
 @Singleton
-public class CamundaDeliveryLifecycle implements LifecycleShutdownParticipant {
+@Priority(100) // Close notification admission early in STOPPING.
+public class CamundaDeliveryLifecycle implements ProcessApplicationLifecycleParticipant {
+  private static final Logger LOG = Logger.getLogger(CamundaDeliveryLifecycle.class);
+  private static final int SHUTDOWN_PRIORITY = 1999; // Drain before the bridge stops the lifecycle.
+
   private record Registration(TaskSubscriptionApi api, TaskSubscription handle) {
     CompletableFuture<Empty> unsubscribe() { return api.unsubscribe(new UnsubscribeFromTaskCmd(handle)); }
   }
@@ -44,7 +54,6 @@ public class CamundaDeliveryLifecycle implements LifecycleShutdownParticipant {
   }
 
   private static final class NotificationCallbacks {
-    private final ThreadLocal<Boolean> inside = new ThreadLocal<>();
     private final CompletableFuture<Void> drained = new CompletableFuture<>();
     private boolean closed;
     private int active;
@@ -54,17 +63,12 @@ public class CamundaDeliveryLifecycle implements LifecycleShutdownParticipant {
         if (closed) return;
         active++;
       }
-      final boolean nested = isCurrent();
-      inside.set(true);
       try {
         callback.run();
       } finally {
-        if (!nested) inside.remove();
         leave();
       }
     }
-
-    boolean isCurrent() { return Boolean.TRUE.equals(inside.get()); }
 
     CompletableFuture<Void> closeAdmission() {
       final boolean idle;
@@ -90,11 +94,11 @@ public class CamundaDeliveryLifecycle implements LifecycleShutdownParticipant {
   private final NotificationIntake intake;
   private final Instance<SubscribingServiceTaskDelivery> services;
   private final Instance<SubscribingRefreshingZeebeJobUserTaskDelivery> users;
-  private final ThreadLocal<Boolean> teardownCallback = new ThreadLocal<>();
   private final NotificationCallbacks callbacks = new NotificationCallbacks();
   private Refresh refresh;
   private SubscribingRefreshingZeebeJobUserTaskDelivery startedUsers;
   private Registration registration;
+  private CompletableFuture<Void> notificationDrain;
 
   public CamundaDeliveryLifecycle(@ConfigProperty(name = "example.camunda.startup-enabled", defaultValue = "true") boolean enabled,
       NotificationIntake intake, Instance<SubscribingServiceTaskDelivery> services,
@@ -107,7 +111,7 @@ public class CamundaDeliveryLifecycle implements LifecycleShutdownParticipant {
 
   public void register(@Observes TaskSubscriptionRegistrationEvent event) {
     if (!enabled) return;
-    final TaskSubscriptionApi api = event.getTaskSubscriptionApi();
+    final TaskSubscriptionApi api = event.getContext().getTaskSubscriptionApi();
     final var command = intake.command();
     final var managed = command.copy(command.getRestrictions(), command.getTaskType(), command.getTaskDescriptionKey(),
       command.getPayloadDescription(), (task, payload) -> callbacks.invoke(() -> command.getAction().accept(task, payload)),
@@ -122,32 +126,38 @@ public class CamundaDeliveryLifecycle implements LifecycleShutdownParticipant {
     startedUsers = delivery;
     delivery.subscribe();
     refresh = new Refresh();
-    refresh.scheduleWithFixedDelay(() -> refresh(delivery), 5, 5, TimeUnit.SECONDS);
+    refresh.scheduleWithFixedDelay(() -> refreshSafely(delivery::refresh), 5, 5, TimeUnit.SECONDS);
   }
 
-  private void refresh(SubscribingRefreshingZeebeJobUserTaskDelivery delivery) {
-    inTeardownCallback(() -> {
-      refreshSafely(delivery::refresh);
-      return null;
-    });
+  @Override
+  public int getPhase() { return ProcessApplicationPhase.STOPPING; }
+
+  @Override
+  public void onPhase(ProcessApplicationLifecycleContext context) {
+    // Portable dispatch holds the coordinator monitor; cleanup can need that monitor.
+    beginDrain(context.getStartupFailure());
   }
 
-  private <T> T inTeardownCallback(Supplier<T> callback) {
-    final var previous = teardownCallback.get();
-    teardownCallback.set(true);
+  void shutdown(@Observes(notifyObserver = Reception.IF_EXISTS) @Priority(SHUTDOWN_PRIORITY) ShutdownEvent event) {
+    awaitDrain();
+  }
+
+  void beforeDestroy(@Observes(notifyObserver = Reception.IF_EXISTS) @BeforeDestroyed(ApplicationScoped.class)
+      @Priority(SHUTDOWN_PRIORITY) Object event) {
+    awaitDrain();
+  }
+
+  private void awaitDrain() {
     try {
-      return callback.get();
-    } finally {
-      if (previous == null) teardownCallback.remove();
-      else teardownCallback.set(previous);
+      beginDrain(null).join();
+    } catch (Throwable failure) {
+      // Do not skip later CDI observers if starting or awaiting the drain itself fails.
+      LOG.error("Failed to await notification cleanup", failure);
     }
   }
 
-  @Override
-  public boolean isShutdownCallback() { return callbacks.isCurrent() || Boolean.TRUE.equals(teardownCallback.get()); }
-
-  @Override
-  public LifecycleShutdownBarrier beginShutdown() {
+  private synchronized CompletableFuture<Void> beginDrain(Exception startupFailure) {
+    if (notificationDrain != null) return notificationDrain;
     final var callbacksDrained = callbacks.closeAdmission();
     final var scheduler = refresh;
     final var delivery = startedUsers;
@@ -155,22 +165,28 @@ public class CamundaDeliveryLifecycle implements LifecycleShutdownParticipant {
     refresh = null;
     startedUsers = null;
     registration = null;
-    final var drained = drainNotification(() -> {
-      if (scheduler == null) return CompletableFuture.completedFuture(null);
-      scheduler.shutdownNow();
-      return scheduler.terminated;
-    }, () -> inTeardownCallback(() -> {
+    final var cleanup = drainNotification(() -> stopRefresh(scheduler), () -> {
       if (delivery != null) delivery.unsubscribeAll();
-      return null;
-    }), () -> registered == null ? CompletableFuture.completedFuture(null) : inTeardownCallback(registered::unsubscribe),
+    }, () -> registered == null ? CompletableFuture.completedFuture(null) : registered.unsubscribe(),
       ForkJoinPool.commonPool());
-    return new LifecycleShutdownBarrier(drained.thenCombine(callbacksDrained, (cleanup, callbacks) -> null),
-      CompletableFuture.completedFuture(null), () -> { });
+    notificationDrain = CompletableFuture.allOf(cleanup, callbacksDrained)
+      .exceptionally(failure -> {
+        final var problem = unwrap(failure);
+        if (startupFailure != null && startupFailure != problem) startupFailure.addSuppressed(problem);
+        LOG.error("Failed to clean up notification delivery", problem);
+        return null;
+      });
+    return notificationDrain;
+  }
+
+  private static CompletableFuture<Void> stopRefresh(Refresh scheduler) {
+    if (scheduler == null) return CompletableFuture.completedFuture(null);
+    return CompletableFuture.runAsync(scheduler::shutdownNow).thenCompose(ignored -> scheduler.terminated);
   }
 
   static CompletableFuture<Void> drainNotification(Supplier<CompletableFuture<?>> stopRefresh, Runnable stopIntake,
       Supplier<CompletableFuture<?>> unsubscribe, Executor executor) {
-    // Adapter cleanup must run after refresh and off both the portable and executor locks.
+    // Run after refresh termination without executing adapter cleanup under the scheduler's lock.
     return attempt(stopRefresh).thenComposeAsync(refreshFailure -> {
       final var intakeStopped = attempt(() -> {
         stopIntake.run();
@@ -185,11 +201,14 @@ public class CamundaDeliveryLifecycle implements LifecycleShutdownParticipant {
 
   private static CompletableFuture<Throwable> attempt(Supplier<CompletableFuture<?>> action) {
     try {
-      return action.get().handle((ignored, failure) ->
-        failure instanceof CompletionException && failure.getCause() != null ? failure.getCause() : failure);
+      return action.get().handle((ignored, failure) -> unwrap(failure));
     } catch (Throwable failure) {
       return CompletableFuture.completedFuture(failure);
     }
+  }
+
+  private static Throwable unwrap(Throwable failure) {
+    return failure instanceof CompletionException && failure.getCause() != null ? failure.getCause() : failure;
   }
 
   private static Throwable combine(Throwable first, Throwable next) {
@@ -202,7 +221,7 @@ public class CamundaDeliveryLifecycle implements LifecycleShutdownParticipant {
     try {
       action.run();
     } catch (Exception exception) {
-      Logger.getLogger(CamundaDeliveryLifecycle.class).warn("User task refresh failed; retrying next cycle", exception);
+      LOG.warn("User task refresh failed; retrying next cycle", exception);
     }
   }
 }

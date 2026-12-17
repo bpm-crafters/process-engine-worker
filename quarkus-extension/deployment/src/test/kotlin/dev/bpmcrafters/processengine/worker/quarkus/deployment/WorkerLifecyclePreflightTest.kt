@@ -1,10 +1,19 @@
 package dev.bpmcrafters.processengine.worker.quarkus.deployment
 
+import dev.bpmcrafters.processengineapi.MetaInfoAware
+import dev.bpmcrafters.processengineapi.impl.lifecycle.DefaultProcessApplicationLifecycle
 import dev.bpmcrafters.processengineapi.lifecycle.ProcessApplicationLifecycle
+import dev.bpmcrafters.processengineapi.lifecycle.ProcessApplicationLifecycleContext
+import dev.bpmcrafters.processengineapi.lifecycle.ProcessApplicationLifecycleParticipant
 import dev.bpmcrafters.processengineapi.lifecycle.ProcessApplicationPhase
+import dev.bpmcrafters.processengineapi.lifecycle.TaskSubscriptionRegistrationContext
+import dev.bpmcrafters.processengineapi.quarkus.lifecycle.TaskSubscriptionRegistrationEvent
 import dev.bpmcrafters.processengineapi.task.ServiceTaskCompletionApi
+import dev.bpmcrafters.processengineapi.task.SubscribeForTaskCmd
 import dev.bpmcrafters.processengineapi.task.TaskSubscriptionApi
+import dev.bpmcrafters.processengineapi.task.UnsubscribeFromTaskCmd
 import io.quarkus.test.QuarkusExtensionTest
+import jakarta.enterprise.event.Observes
 import jakarta.enterprise.inject.Produces
 import jakarta.inject.Inject
 import jakarta.inject.Singleton
@@ -12,43 +21,108 @@ import org.assertj.core.api.Assertions.assertThat
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.extension.RegisterExtension
 
-private const val LIFECYCLE_ENABLED = "dev.bpm-crafters.process-api.lifecycle.enabled"
 private const val COMPLETION_REQUIRED = "Active process engine workers require exactly one CDI bean of type dev.bpmcrafters.processengineapi.task.ServiceTaskCompletionApi"
 
-class LifecycleDisabledWithWorkersTest {
-  companion object {
-    @JvmField @RegisterExtension
-    val APP = QuarkusExtensionTest().withApplicationRoot {
-      it.addClasses(DisabledWorkerTest.UnusedWorker::class.java, NoWorkersTest.UnusedClients::class.java)
-    }.overrideRuntimeConfigKey(LIFECYCLE_ENABLED, "false")
-      .assertException { assertThat(it).hasStackTraceContaining("An active CDI integration requires the process application lifecycle") }
-  }
-
-  @Test
-  fun cannotDisableLifecycleWhileWorkerRegistrationIsEnabled() = Unit
-}
-
-class LifecycleExplicitOptInTest {
+class StandaloneLifecycleWithDisabledWorkersTest {
   companion object {
     @JvmField @RegisterExtension
     val APP = QuarkusExtensionTest().withApplicationRoot {
       it.addClasses(
-        WorkerExtensionTest.Engine::class.java, DisabledWorkerTest.UnusedWorker::class.java,
-        WorkerExtensionTest.TestSubscription::class.java, WorkerExtensionTest.TestMetadata::class.java,
-        AmbiguousCompletionClientTest.CompletionProducers::class.java
+        DisabledWorkerTest.UnusedWorker::class.java, PassiveSubscriptionClient::class.java,
+        NoWorkersTest.UnusedCompletionClient::class.java
       )
-    }.overrideRuntimeConfigKey(LIFECYCLE_ENABLED, "true")
-      .overrideRuntimeConfigKey("dev.bpm-crafters.process-api.worker.register-process-workers", "false")
+    }.overrideRuntimeConfigKey("dev.bpm-crafters.process-api.worker.enabled", "false")
   }
 
   @Inject lateinit var lifecycle: ProcessApplicationLifecycle
-  @Inject lateinit var engine: WorkerExtensionTest.Engine
+  @Inject lateinit var engine: PassiveSubscriptionClient
 
   @Test
-  fun explicitLifecycleOptInDoesNotEnableRegistration() {
+  fun standaloneLifecycleStartsWithoutRegisteringDisabledWorkersOrResolvingCompletion() {
     assertThat(lifecycle.getPhase()).isEqualTo(ProcessApplicationPhase.RUNNING)
-    assertThat(engine.subscriptions).isEmpty()
+    assertThat(engine.registrationClient).isSameAs(engine)
   }
+}
+
+class StandaloneLifecycleWithoutRegistrationTest {
+  companion object {
+    @JvmField @RegisterExtension
+    val APP = QuarkusExtensionTest().withApplicationRoot {
+      it.addClasses(
+        PassiveSubscriptionClient::class.java, DisabledWorkerTest.UnusedWorker::class.java,
+        AmbiguousCompletionClientTest.CompletionProducers::class.java
+      )
+    }.overrideRuntimeConfigKey("dev.bpm-crafters.process-api.worker.register-process-workers", "false")
+  }
+
+  @Inject lateinit var lifecycle: ProcessApplicationLifecycle
+  @Inject lateinit var engine: PassiveSubscriptionClient
+
+  @Test
+  fun standaloneLifecycleResolvesSubscriptionButIgnoresCompletionAmbiguityAndDoesNotRegister() {
+    assertThat(lifecycle.getPhase()).isEqualTo(ProcessApplicationPhase.RUNNING)
+    assertThat(engine.registrationClient).isSameAs(engine)
+  }
+}
+
+class StandaloneLifecycleWithoutWorkersTest {
+  companion object {
+    @JvmField @RegisterExtension
+    val APP = QuarkusExtensionTest().withApplicationRoot {
+      it.addClasses(PassiveSubscriptionClient::class.java, NoWorkersTest.UnusedCompletionClient::class.java)
+    }
+  }
+
+  @Inject lateinit var lifecycle: ProcessApplicationLifecycle
+  @Inject lateinit var engine: PassiveSubscriptionClient
+
+  @Test
+  fun standaloneLifecycleStartsWithoutWorkersOrResolvingCompletion() {
+    assertThat(lifecycle.getPhase()).isEqualTo(ProcessApplicationPhase.RUNNING)
+    assertThat(engine.registrationClient).isSameAs(engine)
+  }
+}
+
+class MissingWorkerRegistrationLifecycleTest {
+  companion object {
+    @JvmField @RegisterExtension
+    val APP = QuarkusExtensionTest().withApplicationRoot {
+      it.addClasses(
+        DisabledWorkerTest.UnusedWorker::class.java, WorkerExtensionTest.Engine::class.java,
+        SkipsRegistrationLifecycle::class.java
+      )
+    }.assertException { assertThat(it).hasStackTraceContaining("The process application lifecycle did not reach worker registration") }
+  }
+
+  @Test
+  fun failsReadinessIfAnOverriddenCoordinatorSkippedRegistration() = Unit
+
+  @Singleton
+  class SkipsRegistrationLifecycle : ProcessApplicationLifecycle {
+    private val delegate = DefaultProcessApplicationLifecycle()
+    override fun getPhase() = delegate.getPhase()
+    override fun transitionTo(phase: Int) = delegate.transitionTo(phase)
+    override fun transitionTo(phase: Int, registration: TaskSubscriptionRegistrationContext) = delegate.transitionTo(phase, registration)
+    override fun transitionTo(context: ProcessApplicationLifecycleContext) = delegate.transitionTo(context)
+
+    override fun register(participant: ProcessApplicationLifecycleParticipant) {
+      if (participant.getPhase() != ProcessApplicationPhase.SUBSCRIPTION_REGISTRATION) delegate.register(participant)
+    }
+  }
+}
+
+@Singleton
+class PassiveSubscriptionClient : TaskSubscriptionApi {
+  lateinit var registrationClient: TaskSubscriptionApi
+
+  fun registration(@Observes event: TaskSubscriptionRegistrationEvent) {
+    registrationClient = event.context.getTaskSubscriptionApi()
+  }
+
+  override fun subscribeForTask(command: SubscribeForTaskCmd) = error("Passive client must not register workers")
+  override fun unsubscribe(command: UnsubscribeFromTaskCmd) = error("Passive client has no subscriptions")
+  override fun getSupportedRestrictions() = emptySet<String>()
+  override fun meta(instance: MetaInfoAware) = error("Metadata is not used by a passive client")
 }
 
 class MissingCompletionClientTest {

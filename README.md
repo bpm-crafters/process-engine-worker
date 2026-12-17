@@ -126,8 +126,11 @@ Add the quarkus extension to your project:
 
 The extension does not bundle an engine adapter. Your application or adapter must
 provide exactly one default-qualified CDI bean of each type: `TaskSubscriptionApi`
-and `ServiceTaskCompletionApi` (both in `dev.bpmcrafters.processengineapi.task`).
-Active workers cannot start if either bean is missing or ambiguous.
+and `ServiceTaskCompletionApi` (both in `dev.bpmcrafters.processengineapi.task`) for
+active worker registration. The extension includes the standalone
+[Quarkus lifecycle bridge](https://github.com/bpm-crafters/process-engine-api-lifecycle-quarkus/blob/develop/docs/quarkus-bridge.md)
+transitively. The bridge starts the lifecycle when CDI resolves an unqualified
+`TaskSubscriptionApi`, even without worker registration. It has no enable flag.
 
 Implement a worker:
 
@@ -144,8 +147,7 @@ class GreetingWorker {
 }
 ```
 
-For more details, see [Quarkus worker registration](docs/process-engine-worker.md#quarkus-registration),
-the [Quarkus lifecycle bridge](docs/quarkus-lifecycle-bridge.md), and the
+For more details, see [Quarkus worker registration](docs/process-engine-worker.md#quarkus-registration) and the
 [Quarkus example](examples/quarkus-order-fullfillment/README.md).
 
 ## Customizations
@@ -193,8 +195,7 @@ class MyConfig {
 To disable the worker runtime, for example in an integration test, set
 `dev.bpm-crafters.process-api.worker.enabled=false`.
 In Quarkus, this does not disable [startup resource deployment](docs/process-deployment.md#quarkus)
-or a [lifecycle bridge](docs/quarkus-lifecycle-bridge.md#add-and-configure-the-bridge)
-that you explicitly enabled. Configure those separately.
+or stop the bridge from starting the lifecycle when a default `TaskSubscriptionApi` is available.
 
 ## Examples
 

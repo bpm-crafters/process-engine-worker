@@ -17,7 +17,7 @@ class ConfigDocumentationMetadataTest {
     val worker = "dev.bpmcrafters.processengine.worker.quarkus.WorkerConfig"
     val deployment = "dev.bpmcrafters.processengine.worker.quarkus.deploymentresource"
     val expected = mapOf(
-      "$worker.enabled" to "Enable the worker runtime. Disabled applications do not resolve engine API beans.",
+      "$worker.enabled" to "Enable the worker runtime. Disabling it does not disable standalone Process Engine API lifecycle startup.",
       "$worker.registerProcessWorkers" to "Register discovered CDI worker methods as task subscriptions.",
       "$worker.completeTasksBeforeCommit" to "Complete tasks before committing owned worker transactions by default.",
       "$worker.removeTaskResultOnCompletion" to "Remove cached task results after successful automatic completion.",

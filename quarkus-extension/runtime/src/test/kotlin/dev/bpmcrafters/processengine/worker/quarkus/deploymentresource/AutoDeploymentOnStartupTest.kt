@@ -1,5 +1,7 @@
 package dev.bpmcrafters.processengine.worker.quarkus.deploymentresource
 
+import dev.bpmcrafters.processengineapi.lifecycle.ProcessApplicationLifecycleContext
+import dev.bpmcrafters.processengineapi.lifecycle.ProcessApplicationPhase
 import dev.bpmcrafters.processengineapi.quarkus.lifecycle.ProcessApplicationInfrastructureReadyEvent
 import io.quarkus.runtime.StartupEvent
 import org.assertj.core.api.Assertions.assertThat
@@ -23,7 +25,10 @@ class AutoDeploymentOnStartupTest {
     val calls = AtomicInteger()
     val deployment = ProcessDeployment { calls.incrementAndGet(); null }
     val startup = AutoDeploymentOnStartup()
-    startup.infrastructureReady(ProcessApplicationInfrastructureReadyEvent(), config(true), deployment)
+    startup.infrastructureReady(
+      ProcessApplicationInfrastructureReadyEvent(ProcessApplicationLifecycleContext(ProcessApplicationPhase.INFRASTRUCTURE_READY)),
+      config(true), deployment
+    )
     startup.start(StartupEvent(), config(true), deployment)
     assertThat(calls).hasValue(1)
   }

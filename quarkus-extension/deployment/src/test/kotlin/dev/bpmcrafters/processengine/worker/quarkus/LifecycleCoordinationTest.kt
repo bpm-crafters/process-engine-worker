@@ -4,14 +4,13 @@ import dev.bpmcrafters.processengine.worker.ProcessEngineWorker
 import dev.bpmcrafters.processengineapi.Empty
 import dev.bpmcrafters.processengineapi.MetaInfo
 import dev.bpmcrafters.processengineapi.MetaInfoAware
+import dev.bpmcrafters.processengineapi.lifecycle.ProcessApplicationLifecycle
 import dev.bpmcrafters.processengineapi.lifecycle.ProcessApplicationLifecycleContext
 import dev.bpmcrafters.processengineapi.lifecycle.ProcessApplicationLifecycleParticipant
 import dev.bpmcrafters.processengineapi.lifecycle.ProcessApplicationPhase
 import dev.bpmcrafters.processengineapi.quarkus.lifecycle.ProcessApplicationStoppedEvent
-import dev.bpmcrafters.processengineapi.quarkus.lifecycle.QuarkusProcessApplicationLifecycleDriver
 import dev.bpmcrafters.processengineapi.quarkus.lifecycle.TaskSubscriptionRegistrationEvent
 import dev.bpmcrafters.processengineapi.task.*
-import io.quarkus.runtime.ShutdownEvent
 import io.quarkus.test.QuarkusExtensionTest
 import jakarta.annotation.PreDestroy
 import jakarta.enterprise.context.Dependent
@@ -73,13 +72,13 @@ class LifecycleCoordinationTest {
       assertThat(state.disposed).hasValue(0)
       assertThat(state.stopped).isNotDone()
       // An external caller waits for drain/unsubscribe, but cannot wait for its own ambient transaction.
-      state.driver.stopLifecycle()
-      state.driver.onShutdown(ShutdownEvent())
+      state.runtime.shutdownWorkers()
       assertThat(state.stopped).isNotDone()
       val teardownEntered = CompletableFuture<Void>()
       val teardown = executor.submit {
         teardownEntered.complete(null)
-        state.driver.onShutdown(ShutdownEvent())
+        state.runtime.shutdownWorkers()
+        state.lifecycle.transitionTo(ProcessApplicationPhase.STOPPED)
       }
       teardownEntered.get(5, TimeUnit.SECONDS)
       assertThatThrownBy { teardown.get(150, TimeUnit.MILLISECONDS) }.isInstanceOf(TimeoutException::class.java)
@@ -87,7 +86,7 @@ class LifecycleCoordinationTest {
       teardown.get(5, TimeUnit.SECONDS)
       state.stopped.get(5, TimeUnit.SECONDS)
       state.allDisposed.get(5, TimeUnit.SECONDS)
-      assertThat(state.disposed).hasValue(2)
+      assertThat(state.disposed).hasValue(1)
       assertThat(state.closed).hasValue(0)
       assertThat(state.completed).containsExactly("stop-task")
       assertThat(state.failed).isEmpty()
@@ -117,15 +116,15 @@ class LifecycleCoordinationTest {
     val stopReturned = CompletableFuture<Void>()
     val stopped = CompletableFuture<Void>()
     val allDisposed = CompletableFuture<Void>()
-    @Inject lateinit var driver: QuarkusProcessApplicationLifecycleDriver
+    @Inject lateinit var runtime: WorkerRuntime
+    @Inject lateinit var lifecycle: ProcessApplicationLifecycle
     lateinit var registrationClient: TaskSubscriptionApi
 
     fun duringRegistration(@Observes event: TaskSubscriptionRegistrationEvent) {
-      registrationClient = event.getTaskSubscriptionApi()
+      registrationClient = event.context.getTaskSubscriptionApi()
     }
 
     fun afterStop(@Observes event: ProcessApplicationStoppedEvent) {
-      assertThat(disposed).hasValue(1) // the context client is still owned by the bridge
       stopped.complete(null)
     }
 
@@ -146,7 +145,7 @@ class LifecycleCoordinationTest {
     @Transactional(Transactional.TxType.REQUIRES_NEW)
     @ProcessEngineWorker(topic = "stop", completion = ProcessEngineWorker.Completion.BEFORE_COMMIT)
     fun stop(): Map<String, Any?> {
-      state.driver.stopLifecycle()
+      state.runtime.shutdownWorkers()
       state.stopReturned.complete(null)
       return mapOf("value" to "stop")
     }
@@ -184,8 +183,8 @@ class LifecycleCoordinationTest {
     @PreDestroy
     fun dispose() {
       state.events.add("dispose")
-      state.driver.stopLifecycle()
-      if (state.disposed.incrementAndGet() == 2) state.allDisposed.complete(null)
+      state.runtime.shutdownWorkers()
+      if (state.disposed.incrementAndGet() == 1) state.allDisposed.complete(null)
     }
 
     override fun close() {
@@ -218,9 +217,10 @@ class LateTeardownTransactionTest {
         transactions.begin()
         try {
           state.unsubscribeResult.complete(Empty)
-          state.driver.onShutdown(ShutdownEvent())
+          state.lifecycle.transitionTo(ProcessApplicationPhase.STOPPED)
+          state.runtime.shutdownWorkers()
           assertThat(state.events).contains("late delivery returned")
-          assertThat(state.stopped).isNotDone()
+          assertThat(state.stopped).isCompleted()
           assertThat(state.disposed).hasValue(0)
           transactions.commit()
         } finally {
@@ -231,6 +231,8 @@ class LateTeardownTransactionTest {
       teardown.get(5, TimeUnit.SECONDS)
       state.stopped.get(5, TimeUnit.SECONDS)
       state.allDisposed.get(5, TimeUnit.SECONDS)
+      assertThat(state.unsubscribes).hasValue(2)
+      assertThat(state.disposed).hasValue(1)
       assertThat(state.completed).isEmpty()
       assertThat(state.failed).isEmpty()
     } finally {

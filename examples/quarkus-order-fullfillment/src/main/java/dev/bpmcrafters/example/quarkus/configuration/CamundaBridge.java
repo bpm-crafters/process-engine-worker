@@ -19,19 +19,25 @@ import io.camunda.client.CamundaClient;
 import io.camunda.client.CamundaClientBuilder;
 import io.camunda.client.impl.CamundaObjectMapper;
 import io.camunda.client.impl.NoopCredentialsProvider;
+import io.quarkus.arc.lookup.LookupIfProperty;
+import jakarta.annotation.Priority;
 import jakarta.enterprise.context.ApplicationScoped;
+import jakarta.enterprise.context.BeforeDestroyed;
 import jakarta.enterprise.event.Observes;
 import jakarta.enterprise.inject.Disposes;
 import jakarta.enterprise.inject.Produces;
+import jakarta.enterprise.inject.spi.ObserverMethod;
 import jakarta.inject.Singleton;
 import org.eclipse.microprofile.config.inject.ConfigProperty;
+import org.jboss.logging.Logger;
 import java.net.URI;
 import java.util.ArrayList;
 import java.util.List;
 
 /** Owns infrastructure, never engine protocol behavior. */
-@Singleton // The driver retains this actual instance, even if Arc tears down during deferred shutdown.
+@Singleton
 public class CamundaBridge implements ProcessApplicationLifecycleParticipant {
+  private static final Logger LOG = Logger.getLogger(CamundaBridge.class);
   private static final int SERVICE_EXECUTION_THREADS = 4;
   private static final int SERVICE_WORKER_TYPES = 3;
   private static final long COMPLETION_MARGIN_SECONDS = 60;
@@ -44,6 +50,7 @@ public class CamundaBridge implements ProcessApplicationLifecycleParticipant {
 
   private final List<OwnedClient> ownedClients = new ArrayList<>();
   private boolean lifecycleOwnsClose;
+  private Exception rollbackFailure;
 
   @Produces
   @Singleton
@@ -97,7 +104,8 @@ public class CamundaBridge implements ProcessApplicationLifecycleParticipant {
   }
 
   @Produces
-  @Singleton // Shutdown retains the concrete subscription client, not an Arc proxy.
+  @Singleton
+  @LookupIfProperty(name = "example.camunda.startup-enabled", stringValue = "true", lookupIfMissing = true)
   public TaskSubscriptionApi subscriptions(SubscriptionRepository repository, SubscribingRefreshingZeebeJobUserTaskDelivery delivery) {
     return new C8SubscriptionCompatibility(repository, delivery);
   }
@@ -131,9 +139,30 @@ public class CamundaBridge implements ProcessApplicationLifecycleParticipant {
 
   @Override
   public synchronized void onPhase(ProcessApplicationLifecycleContext context) {
+    if (context.getStartupFailure() != null) {
+      // Rollback runs under the coordinator monitor. The worker can only initiate cleanup there.
+      rollbackFailure = context.getStartupFailure();
+      lifecycleOwnsClose = true;
+      return;
+    }
     // A standalone participant still runs if another STOPPED CDI observer throws.
     lifecycleOwnsClose = false;
     closeOwned();
+  }
+
+  synchronized void closeAfterRollback(@Observes @BeforeDestroyed(ApplicationScoped.class)
+      @Priority(ObserverMethod.DEFAULT_PRIORITY + 100) Object event) {
+    final var startupFailure = rollbackFailure;
+    if (startupFailure == null) return;
+    // The worker has awaited cleanup in its earlier teardown observer.
+    rollbackFailure = null;
+    lifecycleOwnsClose = false;
+    try {
+      closeOwned();
+    } catch (Throwable closeFailure) {
+      if (closeFailure != startupFailure) startupFailure.addSuppressed(closeFailure);
+      LOG.error("Failed to close Camunda clients after startup rollback", closeFailure);
+    }
   }
 
   public void dispose(@Disposes CamundaClient client) { closeWithoutLifecycle(); }

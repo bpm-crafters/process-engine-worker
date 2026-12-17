@@ -1,7 +1,6 @@
 package dev.bpmcrafters.processengine.worker.quarkus.deploymentresource
 
 import dev.bpmcrafters.processengineapi.quarkus.lifecycle.ProcessApplicationInfrastructureReadyEvent
-import dev.bpmcrafters.processengineapi.quarkus.lifecycle.QuarkusProcessApplicationLifecycleDriver
 import io.quarkus.runtime.StartupEvent
 import jakarta.annotation.Priority
 import jakarta.enterprise.event.Observes
@@ -17,7 +16,8 @@ class AutoDeploymentOnStartup {
   }
 
   fun start(
-    @Observes @Priority(QuarkusProcessApplicationLifecycleDriver.STARTUP_PRIORITY + 1) event: StartupEvent,
+    // Let infrastructure-ready trigger deployment first when the lifecycle is active.
+    @Observes @Priority(Int.MAX_VALUE) event: StartupEvent,
     config: DeploymentConfig,
     deployment: ProcessDeployment
   ) {

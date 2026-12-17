@@ -6,7 +6,11 @@ import dev.bpmcrafters.example.quarkus.application.port.in.ManageNotifications;
 import dev.bpmcrafters.example.quarkus.domain.Notification;
 import dev.bpmcrafters.processengine.worker.registrar.ProcessEngineWorkerMetrics;
 import dev.bpmcrafters.processengine.worker.registrar.metrics.ProcessEngineWorkerMetricsNoOp;
+import dev.bpmcrafters.processengineapi.lifecycle.ProcessApplicationLifecycle;
+import dev.bpmcrafters.processengineapi.lifecycle.ProcessApplicationPhase;
+import dev.bpmcrafters.processengineapi.task.TaskSubscriptionApi;
 import io.quarkus.test.junit.QuarkusTest;
+import jakarta.enterprise.inject.Instance;
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -25,11 +29,19 @@ class OrderResourceTest {
   @Inject TestApis apis;
   @Inject ManageNotifications notifications;
   @Inject ProcessEngineWorkerMetrics metrics;
+  @Inject Instance<TaskSubscriptionApi> subscriptions;
+  @Inject ProcessApplicationLifecycle lifecycle;
 
   @BeforeEach
   void resetRecordings() {
     apis.reset();
     notifications.list().forEach(task -> notifications.terminate(task.taskId()));
+  }
+
+  @Test
+  void offlineProfileDoesNotExposeTheCamundaSubscriptionApiOrStartItsLifecycle() {
+    assertThat(subscriptions.isUnsatisfied()).isTrue();
+    assertThat(lifecycle.getPhase()).isEqualTo(ProcessApplicationPhase.NOT_STARTED);
   }
 
   @Test

@@ -1,5 +1,6 @@
 package dev.bpmcrafters.processengine.worker.quarkus
 
+import dev.bpmcrafters.processengineapi.lifecycle.ProcessApplicationPhase
 import io.quarkus.test.QuarkusExtensionTest
 import jakarta.inject.Inject
 import org.assertj.core.api.Assertions.assertThat
@@ -61,7 +62,8 @@ class RepeatedShutdownFailureTest {
       }
       state.allDisposed.get(5, TimeUnit.SECONDS)
       assertThatThrownBy { state.shutdownRuntime() }.isSameAs(failure)
-      assertThat(state.disposed).hasValue(2)
+      state.lifecycle.transitionTo(ProcessApplicationPhase.STOPPED)
+      assertThat(state.disposed).hasValue(1)
       assertThat(state.stopped).hasValue(1)
       assertThat(state.unsubscribes).hasValue(1)
       assertThat(state.closed).hasValue(0)

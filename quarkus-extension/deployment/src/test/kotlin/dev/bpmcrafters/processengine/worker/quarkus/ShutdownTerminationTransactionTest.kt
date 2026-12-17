@@ -7,11 +7,12 @@ import dev.bpmcrafters.processengineapi.MetaInfoAware
 import dev.bpmcrafters.processengineapi.lifecycle.ProcessApplicationLifecycle
 import dev.bpmcrafters.processengineapi.lifecycle.ProcessApplicationPhase
 import dev.bpmcrafters.processengineapi.quarkus.lifecycle.ProcessApplicationStoppedEvent
-import dev.bpmcrafters.processengineapi.quarkus.lifecycle.QuarkusProcessApplicationLifecycleDriver
 import dev.bpmcrafters.processengineapi.task.*
+import io.quarkus.runtime.ShutdownEvent
 import io.quarkus.test.QuarkusExtensionTest
 import jakarta.annotation.PreDestroy
 import jakarta.enterprise.context.Dependent
+import jakarta.enterprise.event.Event
 import jakarta.enterprise.event.Observes
 import jakarta.inject.Inject
 import jakarta.inject.Singleton
@@ -58,7 +59,7 @@ class ShutdownTerminationTransactionTest {
         }
       }
       state.workerEntered.get(5, TimeUnit.SECONDS)
-      val shutdown = executor.submit { state.driver.stopLifecycle() }
+      val shutdown = executor.submit { state.shutdownEvents.fire(ShutdownEvent()) }
       // Unsubscribe is invoked only after the delivery gate has closed.
       state.unsubscribeStarted.get(5, TimeUnit.SECONDS)
       assertThat(shutdown.isDone).isFalse()
@@ -73,7 +74,7 @@ class ShutdownTerminationTransactionTest {
       assertThat(state.outcome.get(5, TimeUnit.SECONDS)).isEqualTo(Status.STATUS_COMMITTED)
       assertThat(state.failed).isEmpty()
       state.allDisposed.get(5, TimeUnit.SECONDS)
-      assertThat(state.disposed).hasValue(2)
+      assertThat(state.disposed).hasValue(1)
       assertThat(state.events.indexOf("termination-returned")).isLessThan(state.events.indexOf("commit"))
       assertThat(state.events.indexOf("commit")).isLessThan(state.events.indexOf("dispose"))
       // Adapters may also notify termination after all worker references have been released.
@@ -91,8 +92,9 @@ class ShutdownTerminationTransactionTest {
 
   @Singleton
   class State {
-    @Inject lateinit var driver: QuarkusProcessApplicationLifecycleDriver
+    @Inject lateinit var runtime: WorkerRuntime
     @Inject lateinit var lifecycle: ProcessApplicationLifecycle
+    @Inject lateinit var shutdownEvents: Event<ShutdownEvent>
     lateinit var command: SubscribeForTaskCmd
     val workerEntered = CompletableFuture<Void>()
     val releaseWorker = CompletableFuture<Void>()
@@ -110,8 +112,8 @@ class ShutdownTerminationTransactionTest {
 
     fun afterStop(@Observes event: ProcessApplicationStoppedEvent) {
       assertThat(onDeliveryStack.get() == true).isFalse()
-      assertThat(outcome).isCompleted()
-      assertThat(disposed).hasValue(1)
+      assertThat(outcome).isCompletedWithValue(Status.STATUS_COMMITTED)
+      assertThat(disposed).hasValue(1) // the registration client still belongs to Arc
       stopped.complete(null)
     }
   }
@@ -142,7 +144,7 @@ class ShutdownTerminationTransactionTest {
       state.releaseWorker.get(5, TimeUnit.SECONDS)
       // Unlike getPhase(), this call needs the monitor held by portable dispatch.
       state.lifecycle.transitionTo(ProcessApplicationPhase.RUNNING)
-      state.driver.stopLifecycle()
+      state.runtime.shutdownWorkers()
       return mapOf("value" to "business-write")
     }
   }
@@ -157,7 +159,7 @@ class ShutdownTerminationTransactionTest {
     }
 
     override fun unsubscribe(command: UnsubscribeFromTaskCmd): CompletableFuture<Empty> {
-      state.driver.stopLifecycle()
+      state.runtime.shutdownWorkers()
       state.unsubscribeStarted.complete(null)
       return CompletableFuture.completedFuture(Empty)
     }
@@ -185,7 +187,7 @@ class ShutdownTerminationTransactionTest {
     @PreDestroy
     fun dispose() {
       state.events.add("dispose")
-      if (state.disposed.incrementAndGet() == 2) state.allDisposed.complete(null)
+      if (state.disposed.incrementAndGet() == 1) state.allDisposed.complete(null)
     }
 
     override fun close() {

@@ -10,7 +10,7 @@ import java.util.*
 @ConfigMapping(prefix = "dev.bpm-crafters.process-api.worker")
 @ConfigRoot(phase = ConfigPhase.RUN_TIME)
 interface WorkerConfig {
-  /** Enable the worker runtime. Disabled applications do not resolve engine API beans. */
+  /** Enable the worker runtime. Disabling it does not disable standalone Process Engine API lifecycle startup. */
   @WithDefault("true")
   fun enabled(): Boolean
 

@@ -4,8 +4,9 @@ import dev.bpmcrafters.processengine.worker.ProcessEngineWorker
 import dev.bpmcrafters.processengineapi.Empty
 import dev.bpmcrafters.processengineapi.MetaInfo
 import dev.bpmcrafters.processengineapi.MetaInfoAware
+import dev.bpmcrafters.processengineapi.lifecycle.ProcessApplicationLifecycle
+import dev.bpmcrafters.processengineapi.lifecycle.ProcessApplicationPhase
 import dev.bpmcrafters.processengineapi.quarkus.lifecycle.ProcessApplicationStoppedEvent
-import dev.bpmcrafters.processengineapi.quarkus.lifecycle.QuarkusProcessApplicationLifecycleDriver
 import dev.bpmcrafters.processengineapi.task.*
 import io.quarkus.test.QuarkusExtensionTest
 import jakarta.annotation.PreDestroy
@@ -76,7 +77,8 @@ class RepeatedShutdownTest {
       shutdowns.forEach { it.get(5, TimeUnit.SECONDS) }
       state.allDisposed.get(5, TimeUnit.SECONDS)
       state.shutdownRuntime()
-      assertThat(state.disposed).hasValue(2)
+      state.lifecycle.transitionTo(ProcessApplicationPhase.STOPPED)
+      assertThat(state.disposed).hasValue(1)
       assertThat(state.stopped).hasValue(1)
       assertThat(state.unsubscribes).hasValue(1)
       assertThat(state.closed).hasValue(0)
@@ -101,7 +103,8 @@ class RepeatedShutdownTest {
 
   @Singleton
   class State {
-    @Inject lateinit var driver: QuarkusProcessApplicationLifecycleDriver
+    @Inject lateinit var runtime: WorkerRuntime
+    @Inject lateinit var lifecycle: ProcessApplicationLifecycle
     lateinit var command: SubscribeForTaskCmd
     val workerStopReturned = CompletableFuture<Void>()
     val releaseWorker = CompletableFuture<Void>()
@@ -121,7 +124,7 @@ class RepeatedShutdownTest {
     }
 
     fun shutdownRuntime() {
-      driver.stopLifecycle()
+      runtime.shutdownWorkers()
     }
 
     fun stopped(@Observes event: ProcessApplicationStoppedEvent) {
@@ -182,7 +185,7 @@ class RepeatedShutdownTest {
     @PreDestroy
     fun dispose() {
       assertThat(disposals.incrementAndGet()).isEqualTo(1)
-      if (state.disposed.incrementAndGet() == 2) state.allDisposed.complete(null)
+      if (state.disposed.incrementAndGet() == 1) state.allDisposed.complete(null)
     }
 
     override fun close() {

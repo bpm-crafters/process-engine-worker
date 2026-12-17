@@ -42,8 +42,11 @@ If auto-deployment is enabled and no `DeploymentApi` bean is available at `SUBSC
 
 Startup deployment is disabled by default. Supply a CDI `DeploymentApi` bean and set `dev.bpm-crafters.process-api.worker.deployment.enabled=true`.
 
-Startup deployment completes before normal delivery begins in the [Quarkus lifecycle bridge](quarkus-lifecycle-bridge.md).
-You can also use startup deployment on its own: keep the worker extension on the classpath, disable worker registration, and supply only a `DeploymentApi` bean. No subscription or completion client is needed.
+When the [Quarkus lifecycle bridge](https://github.com/bpm-crafters/process-engine-api-lifecycle-quarkus/blob/develop/docs/quarkus-bridge.md)
+starts the lifecycle, startup deployment completes before normal delivery begins.
+To deploy without starting the lifecycle, keep the worker extension on the classpath, supply a `DeploymentApi` bean, and do not expose an unqualified `TaskSubscriptionApi` CDI bean.
+Setting `dev.bpm-crafters.process-api.worker.register-process-workers=false` disables worker registration, not lifecycle startup.
+No subscription or completion client is needed for deployment alone.
 
 Add the Process Engine Worker dependency to your projects classpath and you are ready to go. In Maven add the following to your `pom.xml`:
 

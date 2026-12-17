@@ -1,8 +1,9 @@
 package dev.bpmcrafters.processengine.worker.quarkus.deployment
 
 import dev.bpmcrafters.processengine.worker.quarkus.WorkerConfig
+import dev.bpmcrafters.processengineapi.lifecycle.ProcessApplicationLifecycle
+import dev.bpmcrafters.processengineapi.lifecycle.ProcessApplicationPhase
 import dev.bpmcrafters.processengineapi.task.ServiceTaskCompletionApi
-import dev.bpmcrafters.processengineapi.task.TaskSubscriptionApi
 import io.quarkus.test.QuarkusExtensionTest
 import jakarta.enterprise.inject.Produces
 import jakarta.inject.Inject
@@ -15,13 +16,17 @@ class NoWorkersTest {
   companion object {
     @JvmField
     @RegisterExtension
-    val APP = QuarkusExtensionTest().withApplicationRoot { it.addClass(UnusedClients::class.java) }
+    val APP = QuarkusExtensionTest().withApplicationRoot { it.addClass(UnusedCompletionClient::class.java) }
   }
 
   @Inject
   lateinit var config: WorkerConfig
+  @Inject
+  lateinit var lifecycle: ProcessApplicationLifecycle
+
   @Test
-  fun startsWithoutInstantiatingEngineClientsWhenNoWorkersExist() {
+  fun startsWithoutSubscriptionClientOrResolvingCompletionWhenNoWorkersExist() {
+    assertThat(lifecycle.getPhase()).isEqualTo(ProcessApplicationPhase.NOT_STARTED)
     assertThat(config.enabled()).isTrue()
     assertThat(config.registerProcessWorkers()).isTrue()
     assertThat(config.completeTasksBeforeCommit()).isFalse()
@@ -30,10 +35,7 @@ class NoWorkersTest {
   }
 
   @Singleton
-  class UnusedClients {
-    @Produces
-    fun subscriptions(): TaskSubscriptionApi = error("Unused subscription producer was invoked")
-
+  class UnusedCompletionClient {
     @Produces
     fun completions(): ServiceTaskCompletionApi = error("Unused completion producer was invoked")
   }

@@ -8,9 +8,10 @@ import dev.bpmcrafters.processengineapi.CommonRestrictions;
 import dev.bpmcrafters.processengineapi.Empty;
 import dev.bpmcrafters.processengineapi.impl.task.SubscriptionRepository;
 import dev.bpmcrafters.processengineapi.impl.task.TaskSubscriptionHandle;
+import dev.bpmcrafters.processengineapi.lifecycle.ProcessApplicationLifecycle;
+import dev.bpmcrafters.processengineapi.lifecycle.ProcessApplicationPhase;
 import dev.bpmcrafters.processengineapi.quarkus.lifecycle.ProcessApplicationStoppedEvent;
 import dev.bpmcrafters.processengineapi.quarkus.lifecycle.ProcessApplicationStoppingEvent;
-import dev.bpmcrafters.processengineapi.quarkus.lifecycle.QuarkusProcessApplicationLifecycleDriver;
 import dev.bpmcrafters.processengineapi.quarkus.lifecycle.TaskSubscriptionRegistrationEvent;
 import dev.bpmcrafters.processengineapi.task.ServiceTaskCompletionApi;
 import dev.bpmcrafters.processengineapi.task.TaskInformation;
@@ -21,18 +22,22 @@ import io.camunda.client.api.worker.JobWorkerBuilderStep1;
 import io.camunda.client.api.worker.JobWorkerBuilderStep1.JobWorkerBuilderStep2;
 import io.camunda.client.api.worker.JobWorkerBuilderStep1.JobWorkerBuilderStep3;
 import io.camunda.zeebe.protocol.Protocol;
-import io.quarkus.arc.Arc;
+import io.quarkus.runtime.ShutdownEvent;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.QuarkusTestProfile;
 import io.quarkus.test.junit.TestProfile;
 import jakarta.annotation.Priority;
 import jakarta.enterprise.context.ApplicationScoped;
+import jakarta.enterprise.context.BeforeDestroyed;
+import jakarta.enterprise.event.Event;
 import jakarta.enterprise.event.Observes;
 import jakarta.enterprise.inject.Alternative;
 import jakarta.enterprise.inject.Instance;
 import jakarta.enterprise.inject.Produces;
+import jakarta.enterprise.inject.spi.ObserverMethod;
 import jakarta.inject.Inject;
 import jakarta.inject.Singleton;
+import org.eclipse.microprofile.config.inject.ConfigProperty;
 import org.junit.jupiter.api.Test;
 import java.util.List;
 import java.util.Map;
@@ -41,7 +46,6 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
-import java.util.stream.Stream;
 import static dev.bpmcrafters.example.quarkus.adapter.NotificationMapper.DELAYED_INVENTORY;
 import static dev.bpmcrafters.example.quarkus.adapter.NotificationMapper.PROCESS_ID;
 import static org.assertj.core.api.Assertions.*;
@@ -53,7 +57,8 @@ class CamundaLifecycleOrderingTest {
   private static final List<String> SERVICE_TOPICS = List.of("retrievePayment", "fetchGoods", "shipGoods");
   private static final ThreadLocal<Boolean> DELIVERING = new ThreadLocal<>();
 
-  @Inject QuarkusProcessApplicationLifecycleDriver driver;
+  @Inject ProcessApplicationLifecycle lifecycle;
+  @Inject Event<ShutdownEvent> shutdown;
   @Inject SubscriptionRepository repository;
   @Inject Engine engine;
 
@@ -63,8 +68,8 @@ class CamundaLifecycleOrderingTest {
 
     @Override
     public Map<String, String> getConfigOverrides() {
-      return Map.of("dev.bpm-crafters.process-api.lifecycle.enabled", "true",
-        "dev.bpm-crafters.process-api.worker.enabled", "true", "example.camunda.startup-enabled", "true");
+      return Map.of("dev.bpm-crafters.process-api.worker.enabled", "true",
+        "dev.bpm-crafters.process-api.worker.deployment.enabled", "false", "example.camunda.startup-enabled", "true");
     }
   }
 
@@ -89,16 +94,14 @@ class CamundaLifecycleOrderingTest {
         DELIVERING.remove();
       }
     });
-    final CompletableFuture<Throwable> stopped;
+    final CompletableFuture<Void> stopped;
     try {
       engine.completionEntered().get(10, TimeUnit.SECONDS);
       engine.notificationEntered().get(10, TimeUnit.SECONDS);
-      stopped = CompletableFuture.runAsync(driver::stopLifecycle).handle((ignored, failure) -> failure);
-      engine.notificationClosed().get(10, TimeUnit.SECONDS);
+      stopped = CompletableFuture.runAsync(() -> shutdown.fire(new ShutdownEvent()));
       engine.releaseCompletion();
       delivery.get(10, TimeUnit.SECONDS);
-      engine.reenterStop();
-      engine.reentrantStopReturned().get(10, TimeUnit.SECONDS);
+      engine.notificationClosed().get(10, TimeUnit.SECONDS);
       notification.getAction().accept(notificationTask("late"), Map.of("order", order));
       notification.getTermination().accept(notificationTask("late"));
       assertThat(engine.accepted()).containsExactly("held");
@@ -106,13 +109,14 @@ class CamundaLifecycleOrderingTest {
       assertDeferredDisposal(stopped);
     } finally {
       engine.releaseCompletion();
-      engine.reenterStop();
       engine.releaseNotification();
     }
     received.get(10, TimeUnit.SECONDS);
-    assertThat(failures(stopped.get(10, TimeUnit.SECONDS)).map(Throwable::getMessage))
-      .contains("stopping observer", "stopped observer");
-    assertThat(engine.reentrantUnsubscribes()).isEqualTo(2); // One each from intake close and registration unsubscribe.
+    stopped.get(10, TimeUnit.SECONDS);
+    assertThat(engine.stopEvents()).containsExactly("stopping", "stopped");
+    assertThat(engine.notificationCloseCalls()).isEqualTo(2); // Intake close and registration unsubscribe.
+    assertThat(engine.terminated()).containsExactly("before-stop"); // Teardown reentries never reach the application.
+    assertThat(lifecycle.getPhase()).isEqualTo(ProcessApplicationPhase.STOPPED);
     assertThat(engine.closed()).containsExactlyInAnyOrder("services", "notifications");
     assertThat(repository.getTaskSubscriptions()).isEmpty();
   }
@@ -122,21 +126,10 @@ class CamundaLifecycleOrderingTest {
       CommonRestrictions.ACTIVITY_ID, DELAYED_INVENTORY));
   }
 
-  private void assertDeferredDisposal(CompletableFuture<Throwable> stopped) {
+  private void assertDeferredDisposal(CompletableFuture<Void> stopped) {
     engine.disposeClients();
     assertThat(engine.closed()).isEmpty();
     assertThat(stopped).isNotDone();
-
-    // The retained STOPPED participant must not require a normal-scoped Arc proxy.
-    final var bean = Arc.container().instance(CamundaBridge.class).getBean();
-    Arc.container().getActiveContext(bean.getScope()).destroy(bean);
-    assertThat(engine.closed()).isEmpty();
-  }
-
-  static Stream<Throwable> failures(Throwable failure) {
-    if (failure == null) return Stream.empty();
-    return Stream.concat(Stream.of(failure), Stream.concat(failures(failure.getCause()),
-      Stream.of(failure.getSuppressed()).flatMap(CamundaLifecycleOrderingTest::failures)));
   }
 
   enum Fault { NONE, ACTIVATION, REGISTRATION }
@@ -150,42 +143,34 @@ class CamundaLifecycleOrderingTest {
     private final CompletableFuture<Empty> completion = new CompletableFuture<>();
     private final CompletableFuture<Void> notificationClosed = new CompletableFuture<>();
     private final CompletableFuture<Void> notificationEntered = new CompletableFuture<>();
-    private final CompletableFuture<Void> allowReentrantStop = new CompletableFuture<>();
-    private final CompletableFuture<Void> reentrantStopReturned = new CompletableFuture<>();
     private final CompletableFuture<Void> releaseNotification = new CompletableFuture<>();
     private final List<String> accepted = new CopyOnWriteArrayList<>();
     private final List<String> terminated = new CopyOnWriteArrayList<>();
-    private final AtomicInteger reentrantUnsubscribes = new AtomicInteger();
-    private final IllegalStateException startupFailure = new IllegalStateException("engine startup failed");
-    private Fault fault = Fault.NONE;
+    private final List<String> stopEvents = new CopyOnWriteArrayList<>();
+    private final AtomicInteger notificationCloseCalls = new AtomicInteger();
+    private TaskSubscriptionHandle userSubscription;
 
+    @ConfigProperty(name = "test.camunda.startup-fault", defaultValue = "NONE")
+    Fault fault;
     @Inject SubscriptionRepository repository;
     @Inject CamundaBridge bridge;
     @Inject Instance<CamundaClient> serviceClient;
     @Inject @NotificationClient Instance<CamundaClient> notificationClient;
-    @Inject QuarkusProcessApplicationLifecycleDriver driver;
-    @Inject CamundaDeliveryLifecycle deliveryLifecycle;
 
     public List<String> opened() { return List.copyOf(opened); }
     public List<String> closed() { return List.copyOf(closed); }
     public CompletableFuture<Void> completionEntered() { return completionEntered; }
     public CompletableFuture<Void> notificationClosed() { return notificationClosed; }
     public CompletableFuture<Void> notificationEntered() { return notificationEntered; }
-    public CompletableFuture<Void> reentrantStopReturned() { return reentrantStopReturned; }
     public List<String> accepted() { return List.copyOf(accepted); }
     public List<String> terminated() { return List.copyOf(terminated); }
-    public int reentrantUnsubscribes() { return reentrantUnsubscribes.get(); }
+    public List<String> stopEvents() { return List.copyOf(stopEvents); }
+    public int notificationCloseCalls() { return notificationCloseCalls.get(); }
     public void releaseCompletion() { completion.complete(Empty.INSTANCE); }
-    public void reenterStop() { allowReentrantStop.complete(null); }
     public void releaseNotification() { releaseNotification.complete(null); }
     public void disposeClients() {
       bridge.dispose(serviceClient.get());
       bridge.disposeNotifications(notificationClient.get());
-    }
-    public Throwable failStartupAt(Fault fault) {
-      this.fault = fault;
-      releaseCompletion(); // Rollback tests never submit deliveries.
-      return startupFailure;
     }
 
     @Produces @Singleton
@@ -224,9 +209,6 @@ class CamundaLifecycleOrderingTest {
       DELIVERING.set(true);
       try {
         notificationEntered.complete(null);
-        allowReentrantStop.join();
-        driver.stopLifecycle();
-        reentrantStopReturned.complete(null);
         releaseNotification.join();
       } finally {
         DELIVERING.remove();
@@ -237,11 +219,31 @@ class CamundaLifecycleOrderingTest {
       if (fault != Fault.REGISTRATION) return;
       assertThat(repository.getTaskSubscriptions()).hasSize(4); // Fail after the regular registrations.
       serviceClient.get();
-      throw startupFailure;
+      throw new IllegalStateException("registration fault after acquiring all subscriptions");
     }
 
-    void stop(@Observes ProcessApplicationStoppingEvent event) { throw new IllegalStateException("stopping observer"); }
-    void stopped(@Observes ProcessApplicationStoppedEvent event) { throw new IllegalStateException("stopped observer"); }
+    void stop(@Observes ProcessApplicationStoppingEvent event) {
+      stopEvents.add("stopping");
+      throw new IllegalStateException("stopping observer");
+    }
+
+    void stopped(@Observes ProcessApplicationStoppedEvent event) {
+      stopEvents.add("stopped");
+      if (fault != Fault.NONE) assertThat(closed()).isEmpty();
+      throw new IllegalStateException("stopped observer");
+    }
+
+    void reportRollback(@Observes @BeforeDestroyed(ApplicationScoped.class)
+        @Priority(ObserverMethod.DEFAULT_PRIORITY + 200) Object event) {
+      if (fault == Fault.NONE) return;
+      assertThat(stopEvents()).containsExactly("stopping", "stopped");
+      assertThat(repository.getTaskSubscriptions()).isEmpty();
+      assertThat(closed()).containsExactlyInAnyOrder("services", "notifications");
+      final var expectedTopics = fault == Fault.ACTIVATION ? SERVICE_TOPICS : List.<String>of();
+      assertThat(opened()).containsExactlyInAnyOrderElementsOf(expectedTopics);
+      // The launch test observes this after the worker and both clients have been cleaned up.
+      System.out.println("Camunda rollback complete: " + fault);
+    }
 
     private CamundaClient client(String name) {
       final var client = mock(CamundaClient.class);
@@ -249,7 +251,7 @@ class CamundaLifecycleOrderingTest {
       doAnswer(call -> {
         // CamundaClient.close() waits for its SDK executor to terminate.
         assertThat(DELIVERING.get()).as("closing on the current delivery stack").isNull();
-        assertThat(completion).isDone();
+        if (completionEntered.isDone()) assertThat(completion).isDone();
         if (notificationEntered.isDone()) assertThat(releaseNotification).isDone();
         assertThat(repository.getTaskSubscriptions()).isEmpty();
         closed.add(name);
@@ -270,17 +272,19 @@ class CamundaLifecycleOrderingTest {
       final var options = mock(JobWorkerBuilderStep3.class, RETURNS_SELF);
       when(handler.handler(any())).thenReturn(options);
       when(options.open()).thenAnswer(call -> {
-        assertThat(repository.getTaskSubscriptions()).filteredOn(task -> task.getTaskType() == TaskType.USER).hasSize(1);
+        userSubscription = repository.getTaskSubscriptions().stream()
+          .filter(task -> task.getTaskType() == TaskType.USER).findFirst().orElseThrow();
         assertThat(repository.getTaskSubscriptions()).filteredOn(task -> task.getTaskType() == TaskType.EXTERNAL)
           .extracting(TaskSubscriptionHandle::getTaskDescriptionKey).containsExactlyInAnyOrderElementsOf(SERVICE_TOPICS);
-        if (fault == Fault.ACTIVATION && Protocol.USER_TASK_JOB_TYPE.equals(topic)) throw startupFailure;
+        if (fault == Fault.ACTIVATION && Protocol.USER_TASK_JOB_TYPE.equals(topic)) {
+          throw new IllegalStateException("activation fault after opening service workers");
+        }
         opened.add(topic);
         final var worker = mock(JobWorker.class);
         if (Protocol.USER_TASK_JOB_TYPE.equals(topic)) {
           doAnswer(close -> {
-            assertThat(deliveryLifecycle.isShutdownCallback()).isTrue();
-            driver.stopLifecycle();
-            reentrantUnsubscribes.incrementAndGet();
+            userSubscription.getTermination().accept(notificationTask("during-worker-close"));
+            notificationCloseCalls.incrementAndGet();
             notificationClosed.complete(null);
             return null;
           }).when(worker).close();

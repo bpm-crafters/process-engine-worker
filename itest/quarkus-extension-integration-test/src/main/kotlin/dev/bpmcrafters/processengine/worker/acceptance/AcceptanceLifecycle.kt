@@ -14,20 +14,20 @@ import jakarta.inject.Singleton
 @Singleton
 class AcceptanceLifecycleObservers @Inject constructor(private val engine: EngineFixture) {
   fun infrastructureReady(@Observes event: ProcessApplicationInfrastructureReadyEvent) {
-    engine.recordPhase(event.getPhase())
+    engine.recordPhase(event.context.getPhase())
   }
 
   fun register(@Observes event: TaskSubscriptionRegistrationEvent) {
-    engine.recordPhase(event.getPhase())
-    engine.recordRegistrationApi(event.getTaskSubscriptionApi())
+    engine.recordPhase(event.context.getPhase())
+    engine.recordRegistrationApi(event.context.getTaskSubscriptionApi())
   }
 
   fun registered(@Observes event: TaskSubscriptionsRegisteredEvent) {
-    engine.recordPhase(event.getPhase())
+    engine.recordPhase(event.context.getPhase())
   }
 
   fun running(@Observes event: ProcessApplicationRunningEvent) {
-    engine.recordPhase(event.getPhase())
+    engine.recordPhase(event.context.getPhase())
     engine.activateDelivery()
   }
 }

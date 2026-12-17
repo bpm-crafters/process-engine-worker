@@ -48,11 +48,10 @@ class WorkerLifecycleDevModeTest {
       assertThat(ReloadTrace.events()).containsExactlyElementsOf(startup(1) + listOf("1:borrowed-invoked", "1:owner-accepted"))
 
       val restart = scanner.submit(Runnable(::forceDevModeRestart))
-      ReloadTrace.await("1:phase:$STOPPING", 10)
       ReloadTrace.await("1:unsubscribe", 10)
       assertThatExceptionOfType(TimeoutException::class.java).isThrownBy { restart.get(500, MILLISECONDS) }
       assertThat(ReloadTrace.events()).doesNotContain(
-        "1:phase:$STOPPED", "1:client-disposed", "2:before:$NOT_STARTED", "1:owner-committing"
+        "1:phase:$STOPPING", "1:phase:$STOPPED", "1:client-disposed", "2:before:$NOT_STARTED", "1:owner-committing"
       )
 
       ReloadTrace.record(ReloadTrace.ALLOW_COMMIT)
@@ -80,7 +79,7 @@ class WorkerLifecycleDevModeTest {
     )
     assertThat(events.filter { it.endsWith(":unsubscribe") }).containsExactly("1:unsubscribe")
     assertThat(events).containsSubsequence(
-      "1:unsubscribe", "1:owner-committing", "1:phase:$STOPPED", "1:client-disposed", "2:phase:$RUNNING"
+      "1:unsubscribe", "1:owner-committing", "1:phase:$STOPPING", "1:phase:$STOPPED", "1:client-disposed", "2:phase:$RUNNING"
     )
   }
 

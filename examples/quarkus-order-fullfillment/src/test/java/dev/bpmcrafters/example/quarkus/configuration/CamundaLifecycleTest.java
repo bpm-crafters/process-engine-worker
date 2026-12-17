@@ -8,10 +8,12 @@ import dev.bpmcrafters.processengineapi.adapter.c8.task.delivery.SubscribingRefr
 import dev.bpmcrafters.processengineapi.adapter.c8.task.delivery.SubscribingServiceTaskDelivery;
 import dev.bpmcrafters.processengineapi.lifecycle.ProcessApplicationLifecycleContext;
 import dev.bpmcrafters.processengineapi.lifecycle.ProcessApplicationPhase;
+import dev.bpmcrafters.processengineapi.lifecycle.TaskSubscriptionRegistrationContext;
 import dev.bpmcrafters.processengineapi.quarkus.lifecycle.ProcessApplicationRunningEvent;
 import dev.bpmcrafters.processengineapi.quarkus.lifecycle.TaskSubscriptionRegistrationEvent;
 import dev.bpmcrafters.processengineapi.task.*;
 import io.camunda.client.CamundaClient;
+import io.quarkus.runtime.ShutdownEvent;
 import jakarta.enterprise.inject.Disposes;
 import jakarta.enterprise.inject.Instance;
 import jakarta.inject.Qualifier;
@@ -23,12 +25,16 @@ import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicInteger;
 import static org.assertj.core.api.Assertions.*;
 import static org.mockito.Mockito.*;
 
 class CamundaLifecycleTest {
   private static final ProcessApplicationLifecycleContext STOPPED = new ProcessApplicationLifecycleContext(ProcessApplicationPhase.STOPPED);
+  private static final ProcessApplicationLifecycleContext STOPPING = new ProcessApplicationLifecycleContext(ProcessApplicationPhase.STOPPING);
+  private static final ProcessApplicationRunningEvent RUNNING =
+    new ProcessApplicationRunningEvent(new ProcessApplicationLifecycleContext(ProcessApplicationPhase.RUNNING));
 
   @SuppressWarnings("unchecked")
   private <T> Instance<T> instance(T value) {
@@ -45,15 +51,15 @@ class CamundaLifecycleTest {
   private NotificationIntake intake() { return new NotificationIntake(new ObjectMapper(), mock(ManageNotifications.class)); }
 
   @Test
-  void disabledLifecycleNeverResolvesEngineBeansEvenWithComposedApplicationServices() throws Exception {
+  void disabledDeliveryNeverResolvesEngineBeansEvenIfAnotherApiStartsTheLifecycle() {
     final var composition = new ApplicationComposition();
     final var notifications = composition.notifications(new dev.bpmcrafters.example.quarkus.adapter.out.memory.InMemoryNotificationStore(),
       task -> { throw new AssertionError("Unused completion resolved"); });
     final var api = mock(TaskSubscriptionApi.class);
     final var lifecycle = new CamundaDeliveryLifecycle(false, new NotificationIntake(new ObjectMapper(), notifications), forbidden(), forbidden());
-    lifecycle.register(new TaskSubscriptionRegistrationEvent(api));
-    lifecycle.activate(new ProcessApplicationRunningEvent());
-    lifecycle.beginShutdown().getDrained().toCompletableFuture().get(10, TimeUnit.SECONDS);
+    lifecycle.register(new TaskSubscriptionRegistrationEvent(new TaskSubscriptionRegistrationContext(api)));
+    lifecycle.activate(RUNNING);
+    lifecycle.onPhase(STOPPING);
     new CamundaBridge().onPhase(STOPPED);
     verifyNoInteractions(api);
   }
@@ -99,6 +105,35 @@ class CamundaLifecycleTest {
     } finally {
       bridge.closeOwned();
     }
+  }
+
+  @Test
+  void startupRollbackRetainsClientsUntilCdiTeardownAndPreservesCloseFailures() {
+    final var service = mock(CamundaClient.class);
+    final var notification = mock(CamundaClient.class);
+    final var bridge = new CamundaBridge();
+    bridge.own(service);
+    bridge.own(notification);
+    final var startupFailure = new IllegalStateException("startup failed");
+    final var serviceFailure = new IllegalStateException("service close failed");
+    final var notificationFailure = new IllegalStateException("notification close failed");
+    doThrow(serviceFailure).when(service).close();
+    doThrow(notificationFailure).when(notification).close();
+
+    bridge.onPhase(new ProcessApplicationLifecycleContext(ProcessApplicationPhase.STOPPED, startupFailure));
+    bridge.dispose(service);
+    bridge.disposeNotifications(notification);
+
+    verifyNoInteractions(service, notification);
+    bridge.closeAfterRollback(new Object());
+    bridge.closeAfterRollback(new Object());
+    bridge.dispose(service);
+    bridge.disposeNotifications(notification);
+
+    verify(service, times(1)).close();
+    verify(notification, times(1)).close();
+    assertThat(startupFailure.getSuppressed()).containsExactly(serviceFailure);
+    assertThat(serviceFailure.getSuppressed()).containsExactly(notificationFailure);
   }
 
   @Test
@@ -234,28 +269,68 @@ class CamundaLifecycleTest {
   }
 
   @Test
-  void shutdownAwaitsUnsubscribeOfTheExactRegistrationClientEvenAfterIntakeCloseFails() {
+  void shutdownAwaitsUnsubscribeOfTheExactRegistrationClientEvenAfterIntakeCloseFails() throws Exception {
     final var users = mock(SubscribingRefreshingZeebeJobUserTaskDelivery.class);
     final var subscriptions = mock(TaskSubscriptionApi.class);
     final var handle = new TaskSubscription() { };
+    final var unsubscribeEntered = new CompletableFuture<Void>();
     final var unsubscribe = new CompletableFuture<Empty>();
     when(subscriptions.subscribeForTask(any())).thenReturn(CompletableFuture.completedFuture(handle));
-    when(subscriptions.unsubscribe(argThat(command -> command.getSubscription() == handle))).thenReturn(unsubscribe);
+    when(subscriptions.unsubscribe(argThat(command -> command.getSubscription() == handle))).thenAnswer(call -> {
+      unsubscribeEntered.complete(null);
+      return unsubscribe;
+    });
     final var closeFailure = new IllegalStateException("intake close failed");
     final var unsubscribeFailure = new IllegalStateException("subscription cleanup failed");
     doThrow(closeFailure).when(users).unsubscribeAll();
     final var lifecycle = new CamundaDeliveryLifecycle(true, intake(),
       instance(mock(SubscribingServiceTaskDelivery.class)), instance(users));
 
-    lifecycle.register(new TaskSubscriptionRegistrationEvent(subscriptions));
-    lifecycle.activate(new ProcessApplicationRunningEvent());
-    final var drained = lifecycle.beginShutdown().getDrained().toCompletableFuture();
-    assertThat(drained).isNotDone();
-    unsubscribe.completeExceptionally(unsubscribeFailure);
-    assertThatThrownBy(() -> drained.get(10, TimeUnit.SECONDS))
-      .hasCause(closeFailure);
+    lifecycle.register(new TaskSubscriptionRegistrationEvent(new TaskSubscriptionRegistrationContext(subscriptions)));
+    lifecycle.activate(RUNNING);
+    assertThat(lifecycle.getPhase()).isEqualTo(ProcessApplicationPhase.STOPPING);
+    final var drained = CompletableFuture.runAsync(() -> lifecycle.shutdown(new ShutdownEvent()));
+    try {
+      unsubscribeEntered.get(10, TimeUnit.SECONDS);
+      assertThatThrownBy(() -> drained.get(200, TimeUnit.MILLISECONDS)).isInstanceOf(TimeoutException.class);
+    } finally {
+      unsubscribe.completeExceptionally(unsubscribeFailure);
+    }
+    drained.get(10, TimeUnit.SECONDS); // CDI observers must not rethrow the cleanup failure.
     assertThat(closeFailure).hasSuppressedException(unsubscribeFailure);
     verify(subscriptions).unsubscribe(argThat(command -> command.getSubscription() == handle));
+  }
+
+  @Test
+  void rollbackStoppingReturnsBeforeNotificationUnsubscriptionCompletes() throws Exception {
+    final var subscriptions = mock(TaskSubscriptionApi.class);
+    final var handle = new TaskSubscription() { };
+    final var unsubscribeEntered = new CompletableFuture<Void>();
+    final var unsubscribed = new CompletableFuture<Empty>();
+    when(subscriptions.subscribeForTask(any())).thenReturn(CompletableFuture.completedFuture(handle));
+    when(subscriptions.unsubscribe(argThat(command -> command.getSubscription() == handle))).thenAnswer(call -> {
+      unsubscribeEntered.complete(null);
+      return unsubscribed;
+    });
+    final var lifecycle = new CamundaDeliveryLifecycle(true, intake(), forbidden(), forbidden());
+    lifecycle.register(new TaskSubscriptionRegistrationEvent(new TaskSubscriptionRegistrationContext(subscriptions)));
+    final var startupFailure = new IllegalStateException("startup failed after notification registration");
+    final var unsubscribeFailure = new IllegalStateException("rollback unsubscribe failed");
+    final var rollback = new ProcessApplicationLifecycleContext(ProcessApplicationPhase.STOPPING, startupFailure);
+
+    final var stopping = CompletableFuture.runAsync(() -> lifecycle.onPhase(rollback));
+    try {
+      unsubscribeEntered.get(10, TimeUnit.SECONDS);
+      assertThat(stopping).as("rollback STOPPING must return while unsubscription is pending")
+        .succeedsWithin(2, TimeUnit.SECONDS);
+    } finally {
+      unsubscribed.completeExceptionally(unsubscribeFailure);
+      stopping.get(10, TimeUnit.SECONDS);
+    }
+    lifecycle.beforeDestroy(new Object());
+    lifecycle.beforeDestroy(new Object());
+    verify(subscriptions, times(1)).unsubscribe(argThat(command -> command.getSubscription() == handle));
+    assertThat(startupFailure.getSuppressed()).containsExactly(unsubscribeFailure);
   }
 
   @Test

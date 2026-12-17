@@ -30,18 +30,21 @@ java -jar examples/quarkus-order-fullfillment/target/quarkus-app/quarkus-run.jar
 
 ## Startup and offline tests
 
-The example uses the [Quarkus lifecycle bridge](../../docs/quarkus-lifecycle-bridge.md) to start delivery after startup deployment and initial subscription registration. It stops delivery and drains active work before closing the two Camunda clients it owns: one for service tasks and one for notifications.
+The worker extension brings in the standalone [Quarkus lifecycle bridge](https://github.com/bpm-crafters/process-engine-api-lifecycle-quarkus/blob/develop/docs/quarkus-bridge.md). The bridge starts automatically when CDI can resolve an unqualified `TaskSubscriptionApi`. The worker setting controls worker registration, not the bridge. The example starts Camunda delivery after startup deployment and subscription registration. At shutdown, it stops notification refresh, removes subscriptions, and drains active callbacks before closing its service-task and notification clients.
+
+If startup fails during a lifecycle phase, the example closes both clients during CDI teardown, after the worker finishes unsubscribing.
 
 The [POM](pom.xml) pins the Camunda 8.8 adapter (`2026.09.1`) separately from the Spring Boot example and aligns `process-engine-api` and `process-engine-api-impl` to `1.8`. The adapter was built against 1.7, so the example uses [local compatibility code](src/main/java/dev/bpmcrafters/example/quarkus/configuration/C8SubscriptionCompatibility.java) for registration and restriction validation on 1.8. Delivery still uses the pinned adapter and SDK, and the compatibility class delegates unsubscription and metadata to the adapter.
 
-To run tests without a Camunda connection, turn off all four startup paths, as in the offline test profile:
+The default test profile runs without a Camunda connection. It hides the example's `TaskSubscriptionApi` from CDI programmatic lookup, so the bridge has no API to start with. It also disables worker registration and startup deployment and replaces engine calls from REST endpoints with test doubles:
 
 ```properties
 dev.bpm-crafters.process-api.worker.enabled=false
 dev.bpm-crafters.process-api.worker.deployment.enabled=false
 example.camunda.startup-enabled=false
-dev.bpm-crafters.process-api.lifecycle.enabled=false
 ```
+
+The lifecycle tests opt back into startup and use fake Camunda clients to test registration, shutdown, and startup rollback without an engine.
 
 ## Example szenarios
 
