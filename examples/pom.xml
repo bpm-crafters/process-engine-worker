@@ -21,6 +21,7 @@
   </properties>
 
   <modules>
+    <module>quarkus-order-fullfillment</module>
     <module>order-fulfillment-common</module>
     <module>order-fulfillment-spb3</module>
     <module>order-fulfillment-spb4</module>
