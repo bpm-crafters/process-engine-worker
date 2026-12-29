@@ -7,9 +7,22 @@ updates:
     open-pull-requests-limit: 19
     labels:
       - "Type: dependencies"
+    cooldown:
+      default-days: 7
+      semver-major-days: 14
+      exclude:
+        - "dev.bpm-crafters*"
+    ignore:
+      # The root build stays on Spring Boot 3, and springdoc 3 requires Spring Boot 4
+      - dependency-name: "org.springframework.boot:*"
+        update-types: ["version-update:semver-major"]
+      - dependency-name: "org.springdoc:*"
+        update-types: ["version-update:semver-major"]
   - package-ecosystem: "github-actions"
     directory: "/"
     schedule:
-      interval: "daily"
+      interval: "monthly"
     labels:
       - "Type: dependencies"
+    cooldown:
+      default-days: 7
