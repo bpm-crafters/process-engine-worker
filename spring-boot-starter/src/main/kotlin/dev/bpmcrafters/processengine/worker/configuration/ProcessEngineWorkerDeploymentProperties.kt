@@ -2,13 +2,11 @@ package dev.bpmcrafters.processengine.worker.configuration
 
 import dev.bpmcrafters.processengine.worker.configuration.ProcessEngineWorkerDeploymentProperties.Companion.DEFAULT_PREFIX
 import org.springframework.boot.context.properties.ConfigurationProperties
-import org.springframework.validation.annotation.Validated
 
 /**
  * Configuration properties for the deployment feature.
  * @since 0.5.0
  **/
-@Validated
 @ConfigurationProperties(prefix = DEFAULT_PREFIX)
 data class ProcessEngineWorkerDeploymentProperties(
   /**

@@ -2,14 +2,12 @@ package dev.bpmcrafters.processengine.worker.configuration
 
 import dev.bpmcrafters.processengine.worker.configuration.ProcessEngineWorkerProperties.Companion.DEFAULT_PREFIX
 import org.springframework.boot.context.properties.ConfigurationProperties
-import org.springframework.validation.annotation.Validated
 import java.time.Duration
 
 /**
  * Configuration properties allowing simple switch off/on of auto-registration.
  * @since 0.0.3
  **/
-@Validated
 @ConfigurationProperties(prefix = DEFAULT_PREFIX)
 data class ProcessEngineWorkerProperties(
   /**
